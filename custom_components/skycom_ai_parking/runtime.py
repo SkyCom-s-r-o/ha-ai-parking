@@ -1,0 +1,213 @@
+"""HA lifecycle adapter. A single worker owns each camera's local state."""
+from __future__ import annotations
+import asyncio
+import logging
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+from homeassistant.components.camera import async_get_image
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
+from .const import DEFAULTS
+from .core import Store, Machine, consensus
+from .vision import Vision
+from .cloud import recognize
+
+_LOG=logging.getLogger(__name__)
+
+class Hub:
+    def __init__(self,hass,entry):
+        self.hass,self.entry=hass,entry
+        self.root=Path(hass.config.path(".storage","skycom_ai_parking"))
+        self.store=None
+        self.vision=Vision(self.root/"models")
+        self.spaces={}
+        self.workers={}
+        self.listeners=[]
+        self.ai_lock=asyncio.Lock()
+        self.vision_lock=asyncio.Lock()
+        self.cfg={**DEFAULTS,**entry.data,**entry.options}
+        self.tasks=set()
+
+    async def run(self,fn,*args):
+        return await self.hass.async_add_executor_job(fn,*args)
+
+    async def start(self):
+        self.store=await self.run(Store,self.root/"parking.sqlite3")
+        spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":True}]
+        for cfg in spaces:
+            worker=Worker(self,cfg)
+            self.spaces[cfg["id"]]=worker
+            worker.current=await self.run(self.store.current,cfg["id"])
+            self.workers[cfg["id"]]=self.hass.async_create_background_task(worker.loop(),"AI Parking "+cfg["name"])
+            if cfg.get("trigger"):
+                self.listeners.append(async_track_state_change_event(self.hass,[cfg["trigger"]],worker.trigger))
+        self.maintenance=self.hass.async_create_background_task(self.cleanup(),"AI Parking retention")
+
+    async def stop(self):
+        for unsub in self.listeners: unsub()
+        jobs=[*self.workers.values(),self.maintenance,*self.tasks]
+        # Request a graceful stop: executor operations must finish before closing SQLite.
+        for w in self.spaces.values():
+            w.stopping=True; w.wake.set()
+        self.maintenance.cancel()
+        await asyncio.gather(*self.workers.values(),return_exceptions=True)
+        for t in list(self.tasks): t.cancel()
+        await asyncio.gather(*jobs,return_exceptions=True)
+        await self.run(self.store.close)
+
+    async def cleanup(self):
+        while True:
+            paths=await self.run(self.store.purge,time.time(),int(self.cfg["history_days"]),int(self.cfg["photo_days"]))
+            await self.run(self.remove_photos,paths)
+            await asyncio.sleep(3600)
+
+    def remove_photos(self,paths):
+        base=(self.root/"snapshots").resolve()
+        for name in paths:
+            path=(base/name).resolve()
+            if path.parent==base: path.unlink(missing_ok=True)
+
+    def write_photo(self,jpeg):
+        directory=self.root/"snapshots"; directory.mkdir(parents=True,exist_ok=True)
+        name=str(uuid.uuid4())+".jpg"
+        (directory/name).write_bytes(jpeg)
+        return name
+
+    def spawn(self,coro):
+        task=self.hass.async_create_background_task(coro,"AI Parking identification")
+        self.tasks.add(task); task.add_done_callback(self.tasks.discard)
+
+class Worker:
+    def __init__(self,hub,cfg):
+        self.hub,self.cfg=hub,cfg
+        self.id=cfg["id"]; self.name=cfg["name"]
+        self.machine=Machine(hub.store,self.id,hub.cfg["arrival_seconds"],hub.cfg["departure_seconds"])
+        self.enabled=cfg.get("enabled",True); self.stopping=False
+        self.wake=asyncio.Event(); self.listeners=set()
+        self.current=None; self.available=False; self.error=None
+        self.frames=deque(maxlen=5); self.plates=deque(maxlen=4)
+        self.latest=None; self.last_fingerprint=None; self.last_change=0
+        self.last_ocr=0; self.last_positive=None
+        self.last_event=None
+
+    def trigger(self,event):
+        self.wake.set()
+
+    def notify(self):
+        for callback in list(self.listeners): callback()
+
+    def status(self):
+        return {"id":self.id,"name":self.name,"camera":self.cfg["camera"],"trigger":self.cfg.get("trigger"),
+                "roi":self.cfg["roi"],"masks":self.cfg.get("masks",[]),"enabled":self.enabled,
+                "status":self.machine.state,"available":self.available,"current":self.current,"error":self.error,
+                "last_event":self.last_event}
+
+    async def loop(self):
+        while not self.stopping:
+            try:
+                if self.enabled: await self.sample()
+                else:
+                    await self.hub.run(self.machine.observe,None,time.time())
+                    self.notify()
+            except Exception as exc:
+                self.error=type(exc).__name__
+                self.available=False
+                await self.hub.run(self.machine.observe,None,time.time())
+                self.notify()
+                _LOG.debug("Parking observation failed: %s",type(exc).__name__)
+            delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (15 if self.machine.state=="occupied" or self.cfg.get("trigger") else 3)
+            if not self.available: delay=30
+            try: await asyncio.wait_for(self.wake.wait(),delay)
+            except TimeoutError: pass
+            self.wake.clear()
+
+    async def sample(self):
+        hub=self.hub; now=time.time()
+        frame=await async_get_image(hub.hass,self.cfg["camera"],timeout=10)
+        async with hub.vision_lock:
+            image=await hub.run(hub.vision.prepare,frame.content,self.cfg["roi"],self.cfg.get("masks",[]))
+            fingerprint=await hub.run(hub.vision.fingerprint,image)
+            if fingerprint==self.last_fingerprint:
+                if now-self.last_change>120:
+                    raise RuntimeError("Possible frozen camera")
+                # Identical samples are not independent observations.
+                return
+            self.last_fingerprint=fingerprint; self.last_change=now
+            # Gross underexposure/overexposure is not evidence of empty parking.
+            stats=await hub.run(image.convert,"L")
+            low,high=await hub.run(stats.getextrema)
+            if high-low<20: raise RuntimeError("Unusable frame")
+            present=await hub.run(hub.vision.vehicle,image)
+            jpeg=await hub.run(hub.vision.jpeg,image)
+            plate=None
+            if present:
+                self.frames.append((fingerprint,jpeg))
+                # Periodic LOCAL OCR only, never periodic GPT. Accelerate pending arrival.
+                if hub.cfg["mode"]!="cloud" and (not self.current or now-self.last_ocr>=10):
+                    try:
+                        result=await hub.run(hub.vision.read_plate,image)
+                        self.plates.append(result)
+                        plate,_=consensus(self.plates)
+                    except Exception:
+                        self.error="Local OCR unavailable"
+                    self.last_ocr=now
+            else:
+                self.plates.clear()
+        if present:
+            self.last_positive=jpeg
+        self.latest=jpeg; self.available=True
+        event=await hub.run(self.machine.observe,present,now,plate)
+        if event:
+            action,sid=event
+            old=self.current
+            if action in ("departure","replacement") and old and hub.cfg["photos"] and self.last_positive:
+                name=await hub.run(hub.write_photo,self.last_positive)
+                await hub.run(hub.store.identify,old["id"],{"departure_photo":name})
+            if action in ("arrival","replacement"):
+                if hub.cfg["photos"]:
+                    name=await hub.run(hub.write_photo,jpeg)
+                    await hub.run(hub.store.identify,sid,{"arrival_photo":name})
+                hub.spawn(self.identify(sid,list(self.frames),list(self.plates),"arrival"))
+            if action in ("departure","replacement"):
+                self.frames.clear(); self.plates.clear()
+            self.last_event={"type":action,"session_id":sid,"at":now}
+            hub.hass.bus.async_fire("skycom_ai_parking_"+action,{"space_id":self.id,"session_id":sid})
+        self.current=await hub.run(hub.store.current,self.id)
+        self.notify()
+
+    async def identify(self,sid,frames,plates,reason):
+        hub=self.hub
+        plate,conf=consensus(plates)
+        cfg=hub.cfg
+        values={}
+        if plate:
+            values={"plate":plate,"confidence":conf,"source":"local"}
+            known=await hub.run(hub.store.rows,"SELECT * FROM vehicles WHERE plate=?",(plate,))
+            if known:
+                values.update({k:known[0][k] for k in ("make","model","color") if known[0][k]})
+            await hub.run(hub.store.identify,sid,values)
+        else: known=[]
+        if frames and cfg["mode"]!="local" and (reason=="manual" or cfg["mode"]=="cloud" or not plate or (cfg["mode"]=="enhanced" and not known)):
+            async with hub.ai_lock:
+                # Downscale cloud image to bound input tokens, preserving private masks.
+                from io import BytesIO
+                from PIL import Image
+                def prepare():
+                    image=Image.open(BytesIO(frames[-1][1])); image.thumbnail((1024,768))
+                    return hub.vision.jpeg(image)
+                jpeg=await hub.run(prepare)
+                result=await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,cfg,sid,self.id,dt_util.now().date().isoformat(),reason,jpeg)
+                if result:
+                    # An uncorroborated language-model plate is not a confirmed registration.
+                    result.pop("plate",None)
+                    if plate: result["source"]="local+cloud"
+                    await hub.run(hub.store.identify,sid,result)
+        self.current=await hub.run(hub.store.current,self.id)
+        self.notify()
+
+    async def manual(self):
+        if self.current and self.frames:
+            await self.identify(self.current["id"],list(self.frames),list(self.plates),"manual")

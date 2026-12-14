@@ -14,10 +14,11 @@
     "frontend",
     "http",
     "websocket_api",
-    "camera"
+    "camera",
+    "panel_custom"
   ],
   "requirements": [
-    "fast-alpr[onnx]==0.3.0",
-    "onnxruntime>=1.20.0"
+    "fast-alpr[onnx]==0.4.0",
+    "onnxruntime==1.24.4"
   ]
 }

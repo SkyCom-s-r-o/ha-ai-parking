@@ -1,0 +1,104 @@
+"""Admin-only WebSocket API; no public photo routes or credentials."""
+import base64
+import csv
+import io
+import time
+import uuid
+import voluptuous as vol
+from homeassistant.components import websocket_api, camera
+from homeassistant.util import dt as dt_util
+from .const import DOMAIN,DEFAULTS
+from .core import normalize
+
+def polygon(value):
+    if not isinstance(value,list) or not 3<=len(value)<=30: raise ValueError("Invalid polygon")
+    for p in value:
+        if not isinstance(p,list) or len(p)!=2 or not all(isinstance(v,(int,float)) and 0<=v<=1 for v in p): raise ValueError("Invalid coordinate")
+    area=abs(sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(value,value[1:]+value[:1])))/2
+    if area<.0001: raise ValueError("Empty polygon")
+    return value
+
+@websocket_api.websocket_command({vol.Required("type"):"skycom_ai_parking/request",vol.Required("action"):str,vol.Optional("data",default={}):dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def request(hass,connection,msg):
+    hub=hass.data.get(DOMAIN)
+    if not hub: connection.send_error(msg["id"],"not_loaded","AI Parking is not loaded");return
+    d=msg["data"]; action=msg["action"]; store=hub.store
+    try:
+        if action=="status":
+            result={"spaces":[w.status() for w in hub.spaces.values()],"usage":await hub.run(store.totals,dt_util.now().date().isoformat()),"settings":{k:hub.cfg[k] for k in DEFAULTS}}
+        elif action=="history":
+            result=await hub.run(store.history,d.get("space"),int(d.get("limit",100)),int(d.get("offset",0)),str(d.get("query",""))[:100])
+        elif action=="vehicles":
+            result=await hub.run(store.rows,"SELECT * FROM vehicles ORDER BY name")
+        elif action=="vehicle_save":
+            plate=normalize(d.get("plate")); name=str(d.get("name","")).strip()[:100]
+            if not plate or not name:raise ValueError("Plate and name required")
+            def write():
+                with store.lock,store.db:store.db.execute("INSERT INTO vehicles VALUES(?,?,?,?,?,?) ON CONFLICT(plate) DO UPDATE SET name=excluded.name,make=excluded.make,model=excluded.model,color=excluded.color,category=excluded.category",(plate,name,*[str(d.get(k,""))[:100] for k in ("make","model","color","category")]))
+            await hub.run(write); result=True
+        elif action=="vehicle_delete":
+            def write():
+                with store.lock,store.db:store.db.execute("DELETE FROM vehicles WHERE plate=?",(normalize(d.get("plate")),))
+            await hub.run(write);result=True
+        elif action=="correct":
+            fields={k:(str(d[k])[:80] if d[k] else None) for k in ("plate","make","model","color","vehicle_type") if k in d}
+            await hub.run(store.identify,str(d["id"]),fields,True);result=True
+        elif action=="delete":
+            paths=await hub.run(store.delete,str(d["id"]));await hub.run(hub.remove_photos,paths);result=True
+        elif action=="export":
+            buffer=io.StringIO(); fields=["id","space","plate","make","model","color","arrival","departure","duration_seconds","arrival_uncertain","departure_uncertain"]
+            writer=csv.DictWriter(buffer,fieldnames=fields,extrasaction="ignore");writer.writeheader()
+            offset=0
+            while True:
+                rows=await hub.run(store.history,d.get("space"),1000,offset,str(d.get("query",""))[:100])
+                for row in rows:
+                    row["duration_seconds"]=round((row["departure"] or time.time())-row["arrival"])
+                    for k in ("plate","make","model","color"):
+                        if row[k] and row[k][0] in "=+-@\t\r":row[k]="'"+row[k]
+                    writer.writerow(row)
+                if len(rows)<1000:break
+                offset+=1000
+            result=buffer.getvalue()
+        elif action=="snapshot":
+            entity=str(d["camera"])
+            if not entity.startswith("camera.") or not hass.states.get(entity):raise ValueError("Invalid camera")
+            frame=await camera.async_get_image(hass,entity,timeout=10)
+            result=base64.b64encode(frame.content).decode()
+        elif action=="photo":
+            rows=await hub.run(store.rows,"SELECT arrival_photo,departure_photo FROM sessions WHERE id=?",(str(d["id"]),))
+            key="departure_photo" if d.get("kind")=="departure" else "arrival_photo"
+            if not rows or not rows[0][key]:raise ValueError("Photo unavailable")
+            path=hub.root/"snapshots"/rows[0][key]
+            result=base64.b64encode(await hub.run(path.read_bytes)).decode()
+        elif action=="space_save":
+            cfg={"id":str(d.get("id") or uuid.uuid4()),"name":str(d["name"]).strip()[:80],"camera":str(d["camera"]),"trigger":d.get("trigger") or None,"roi":polygon(d["roi"]),"masks":[polygon(p) for p in d.get("masks",[])],"enabled":True}
+            if not cfg["name"] or not cfg["camera"].startswith("camera.") or not hass.states.get(cfg["camera"]):raise ValueError("Invalid name or camera")
+            if cfg["trigger"] and not cfg["trigger"].startswith("binary_sensor."):raise ValueError("Invalid trigger")
+            spaces=[w.cfg for w in hub.spaces.values() if w.id!=cfg["id"]]+[cfg]
+            hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":spaces})
+            hass.async_create_task(hass.config_entries.async_reload(hub.entry.entry_id));result=True
+        elif action=="settings":
+            values={}
+            for k in DEFAULTS:
+                if k not in d:continue
+                default=DEFAULTS[k]
+                if isinstance(default,bool):values[k]=bool(d[k])
+                elif isinstance(default,(int,float)):
+                    values[k]=type(default)(d[k])
+                    if not 0<=values[k]<=10000:raise ValueError("Invalid setting")
+                else:values[k]=str(d[k])[:100]
+            if values.get("mode",hub.cfg["mode"]) not in ("local","eco","enhanced","cloud"):raise ValueError("Invalid mode")
+            if d.get("api_key"):values["api_key"]=str(d["api_key"])
+            hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,**values})
+            hub.cfg.update(values);result=True
+        elif action=="analyze":
+            await hub.spaces[d["space"]].manual();result=True
+        else:raise ValueError("Unknown action")
+        connection.send_result(msg["id"],result)
+    except Exception as exc:
+        connection.send_error(msg["id"],"request_failed",str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
+
+def register(hass):
+    websocket_api.async_register_command(hass,request)
