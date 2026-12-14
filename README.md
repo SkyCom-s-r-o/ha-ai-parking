@@ -1,5 +1,7 @@
 # AI Parking by SkyCom
 
+Experimental local-first Home Assistant integration (0.1.1). The UI and configuration no longer require ONNX or FastALPR to be installed into HA Core. Missing inference support leaves monitoring in unknown state rather than preventing configuration.
+
 Local-first parking session monitoring for Home Assistant. Development build, not a validated production release.
 
 ## Installation

@@ -4,7 +4,10 @@ import csv
 import io
 import time
 import uuid
-import voluptuous as vol
+try:
+    import probatio as vol
+except ImportError:
+    import voluptuous as vol
 from homeassistant.components import websocket_api, camera
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN,DEFAULTS
@@ -18,8 +21,8 @@ def polygon(value):
     if area<.0001: raise ValueError("Empty polygon")
     return value
 
-@websocket_api.websocket_command({vol.Required("type"):"skycom_ai_parking/request",vol.Required("action"):str,vol.Optional("data",default={}):dict})
 @websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"):"skycom_ai_parking/request",vol.Required("action"):str,vol.Optional("data",default={}):dict})
 @websocket_api.async_response
 async def request(hass,connection,msg):
     hub=hass.data.get(DOMAIN)

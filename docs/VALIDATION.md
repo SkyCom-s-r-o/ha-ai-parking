@@ -11,3 +11,5 @@ Before publishing a stable release:
 - Cloud processing uses store=false; provider retention policies still apply. No external lookup by plate.
 - Test retention, crash consistency, photo orphan cleanup, reload cancellation, and unauthorized access.
 - Do not represent CI core unit tests or syntax checks as a complete HA installation test.
+
+- 0.1.1: HA configuration and UI are decoupled from native dependencies. On HA OS without compatible ONNX/OpenCV packages, monitoring remains unknown and ANPR is unavailable. A separate local inference runtime is still required. This is an installation hotfix, not a complete HA OS inference solution.

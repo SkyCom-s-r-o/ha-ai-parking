@@ -1,5 +1,8 @@
 """Single hub; individual parking spaces are managed in the custom panel."""
-import voluptuous as vol
+try:
+    import probatio as vol
+except ImportError:
+    import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from .const import DOMAIN, DEFAULTS
@@ -12,7 +15,7 @@ class Flow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             return self.async_create_entry(title="AI Parking by SkyCom",data={**DEFAULTS,**user_input})
         return self.async_show_form(step_id="user",data_schema=vol.Schema({
-            vol.Required("name",default="Parking"):str,
-            vol.Required("camera"):selector.EntitySelector(selector.EntitySelectorConfig(domain="camera")),
-            vol.Optional("trigger"):selector.EntitySelector(selector.EntitySelectorConfig(domain="binary_sensor")),
+            vol.Required("name",default="Parking"):selector.TextSelector(),
+            vol.Required("camera"):selector.EntitySelector(selector.EntitySelectorConfig(domain=["camera"])),
+            vol.Optional("trigger"):selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor"])),
         }))

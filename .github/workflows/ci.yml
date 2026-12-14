@@ -29,3 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
+  ha-import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/workspace:ro" --entrypoint python ghcr.io/home-assistant/home-assistant:2026.12.0 /workspace/scripts/ha_import_smoke.py

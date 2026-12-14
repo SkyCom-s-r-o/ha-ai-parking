@@ -26,7 +26,10 @@ class Vision:
 
     def vehicle(self, image):
         import numpy as np
-        import onnxruntime as ort
+        try:
+            import onnxruntime as ort
+        except ImportError as exc:
+            raise RuntimeError("Local ONNX Runtime unavailable; configure a supported local inference service") from exc
         from PIL import Image
         if self.detector is None:
             path=self.root/"yolox_nano.onnx"

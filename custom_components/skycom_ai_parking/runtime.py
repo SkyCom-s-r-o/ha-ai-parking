@@ -117,11 +117,11 @@ class Worker:
                     await self.hub.run(self.machine.observe,None,time.time())
                     self.notify()
             except Exception as exc:
-                self.error=type(exc).__name__
+                self.error=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
                 self.available=False
                 await self.hub.run(self.machine.observe,None,time.time())
                 self.notify()
-                _LOG.debug("Parking observation failed: %s",type(exc).__name__)
+                _LOG.debug("Parking observation failed: %s",self.error)
             delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (15 if self.machine.state=="occupied" or self.cfg.get("trigger") else 3)
             if not self.available or not self.enabled: delay=30
             try: await asyncio.wait_for(self.wake.wait(),delay)

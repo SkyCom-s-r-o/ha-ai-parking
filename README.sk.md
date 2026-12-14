@@ -1,5 +1,7 @@
 # AI Parking by SkyCom
 
+Verzia 0.1.1 oddeľuje konfiguračný tok od natívnych AI knižníc. Panel sa môže načítať aj bez ONNX/FastALPR. Bez funkčného detektora zostáva obsadenosť neznáma; nevznikajú fiktívne relácie.
+
 Experimentálna lokálna integrácia parkovania pre Home Assistant. Zatiaľ nie je overená na reálnej inštalácii HA.
 
 ## Inštalácia
