@@ -94,6 +94,8 @@ class Worker:
         self.empty_reference=None
         self.last_signature=None
         self.last_event=None
+        self.metrics={}
+        self.last_metrics=0
 
     def trigger(self,event):
         self.wake.set()
@@ -121,7 +123,7 @@ class Worker:
                 self.notify()
                 _LOG.debug("Parking observation failed: %s",type(exc).__name__)
             delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (15 if self.machine.state=="occupied" or self.cfg.get("trigger") else 3)
-            if not self.available: delay=30
+            if not self.available or not self.enabled: delay=30
             try: await asyncio.wait_for(self.wake.wait(),delay)
             except TimeoutError: pass
             self.wake.clear()
@@ -194,7 +196,17 @@ class Worker:
             if value:
                 await hub.run(hub.store.identify,self.current["id"],{"plate":value,"confidence":confidence,"source":"local"})
                 self.current=await hub.run(hub.store.current,self.id)
+        if event or now-self.last_metrics>=60:
+            self.metrics=await hub.run(self.metrics_sync,dt_util.now().replace(hour=0,minute=0,second=0,microsecond=0).timestamp(),dt_util.now().date().isoformat())
+            self.last_metrics=now
         self.notify()
+
+    def metrics_sync(self,midnight,day):
+        store=self.hub.store
+        row=store.rows("SELECT COUNT(*) AS visits FROM sessions WHERE space=? AND arrival>=?",(self.id,midnight))[0]
+        recent=store.rows("SELECT departure,arrival,plate FROM sessions WHERE space=? AND departure IS NOT NULL ORDER BY departure DESC LIMIT 1",(self.id,))
+        usage=store.rows("SELECT COUNT(CASE WHEN day=? THEN 1 END) AS calls,COALESCE(SUM(cost),0) AS cost FROM usage WHERE space=? AND substr(day,1,7)=?",(day,self.id,day[:7]))[0]
+        return {"visits_today":row["visits"],"last_departure":recent[0]["departure"] if recent else None,"last_vehicle":recent[0]["plate"] if recent else None,"last_duration":round((recent[0]["departure"]-recent[0]["arrival"])/60,1) if recent else None,"api_calls_today":usage["calls"],"monthly_cost":usage["cost"]/1e6}
 
     async def identify(self,sid,frames,plates,reason):
         hub=self.hub

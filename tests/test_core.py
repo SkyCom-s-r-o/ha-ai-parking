@@ -81,3 +81,21 @@ class ParkingTests(unittest.TestCase):
     def test_unique(self):
         sid=self.arrival()["id"]
         self.assertEqual(self.store.transition("a",200,"arrival"),sid)
+
+    def test_conflicting_cloud_does_not_replace_local(self):
+        sid=self.arrival()["id"]
+        self.store.identify(sid,{"plate":"XX123XX","source":"local"})
+        self.store.identify(sid,{"plate":"XX456XX","source":"cloud_consensus"})
+        self.assertEqual(self.store.current("a")["plate"],"XX123XX")
+    def test_manual_can_keep_photo(self):
+        sid=self.arrival()["id"]
+        self.store.identify(sid,{"plate":"XX123XX"},True)
+        self.store.identify(sid,{"departure_photo":"photo.jpg"})
+        self.assertEqual(self.store.current("a")["departure_photo"],"photo.jpg")
+    def test_distinct_session_limits(self):
+        a=self.arrival()["id"]
+        self.assertTrue(self.store.reserve(a,"a","2026-12-14","arrival",100,500,500,"test"))
+        self.assertTrue(self.store.reserve(a,"a","2026-12-14","arrival",100,500,500,"test"))
+        self.assertIsNone(self.store.reserve(a,"a","2026-12-14","retry",100,500,500,"test"))
+        self.assertTrue(self.store.reserve(a,"a","2026-12-14","departure",100,500,500,"test"))
+        self.assertIsNone(self.store.reserve(a,"a","2026-12-14","departure",100,500,500,"test"))

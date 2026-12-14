@@ -1,0 +1,25 @@
+name: Tagged release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m compileall -q custom_components
+      - run: python -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check custom_components/skycom_ai_parking/frontend/parking.js
+      - uses: home-assistant/actions/hassfest@master
+      - run: python scripts/package.py
+      - run: gh release create "$GITHUB_REF_NAME" dist/skycom_ai_parking.zip --verify-tag --prerelease --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

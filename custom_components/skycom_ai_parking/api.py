@@ -82,6 +82,10 @@ async def request(hass,connection,msg):
             spaces=[w.cfg for w in hub.spaces.values() if w.id!=cfg["id"]]+[cfg]
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":spaces})
             hass.async_create_task(hass.config_entries.async_reload(hub.entry.entry_id));result=True
+        elif action=="space_enable":
+            w=hub.spaces[d["id"]];w.enabled=bool(d["enabled"]);w.cfg["enabled"]=w.enabled
+            hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":[v.cfg for v in hub.spaces.values()]})
+            w.wake.set();w.notify();result=True
         elif action=="settings":
             values={}
             for k in DEFAULTS:
