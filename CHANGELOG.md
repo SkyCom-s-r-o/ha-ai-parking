@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (inference add-on)
+
+- New Home Assistant add-on `addon/skycom_ai_parking_inference` (Debian/glibc) that runs YOLOX-Nano vehicle detection and FastALPR plate OCR over an internal HTTP API. HA OS Core (Alpine/musl) cannot load onnxruntime/OpenCV wheels, so the integration now uses the add-on automatically when the native runtime is missing (`inference_url` option overrides the address).
+- `Camera available` now reflects only whether a snapshot was fetched; inference failures are reported in the space error/status instead of marking the camera offline.
+- Failed inference retries back off to 30 s.
+- The add-on defaults to YOLOX-S 640 (`DETECTOR`/`THRESHOLD` env override); YOLOX-Nano scored a parked car at only ~0.3 on a wide-angle top-down view, YOLOX-S at 0.80. Model input size is read from the ONNX file. `POST /debug` returns the top vehicle detections.
+- For plate OCR use the camera's main-stream snapshot entity (e.g. Reolink "Snapshots clear"); sub-stream frames are too small for FastALPR.
+
 ## 0.1.2 (branding)
 
 Add local Home Assistant brand icons at 256px and 512px.

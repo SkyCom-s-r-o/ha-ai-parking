@@ -10,9 +10,9 @@ from homeassistant.components.camera import async_get_image
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
-from .const import DEFAULTS
+from .const import DEFAULTS, DEFAULT_INFERENCE_URL
 from .core import Store, Machine, consensus
-from .vision import Vision
+from .vision import Vision, RemoteVision, local_runtime_available
 from .cloud import recognize
 
 _LOG=logging.getLogger(__name__)
@@ -36,6 +36,11 @@ class Hub:
 
     async def start(self):
         self.store=await self.run(Store,self.root/"parking.sqlite3")
+        # Native ML wheels are unavailable on HA OS (musl); use the inference add-on there.
+        url=self.cfg.get("inference_url") or ("" if await self.run(local_runtime_available) else DEFAULT_INFERENCE_URL)
+        if url:
+            self.vision=RemoteVision(self.root/"models",url)
+            _LOG.info("AI Parking uses inference service %s",url)
         spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":False}]
         for cfg in spaces:
             worker=Worker(self,cfg)
@@ -111,6 +116,7 @@ class Worker:
 
     async def loop(self):
         while not self.stopping:
+            failed=False
             try:
                 if self.enabled: await self.sample()
                 else:
@@ -118,24 +124,31 @@ class Worker:
                     self.notify()
             except Exception as exc:
                 self.error=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
-                self.available=False
+                failed=True
                 await self.hub.run(self.machine.observe,None,time.time())
                 self.notify()
                 _LOG.debug("Parking observation failed: %s",self.error)
             delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (15 if self.machine.state=="occupied" or self.cfg.get("trigger") else 3)
-            if not self.available or not self.enabled: delay=30
+            if failed or not self.available or not self.enabled: delay=30
             try: await asyncio.wait_for(self.wake.wait(),delay)
             except TimeoutError: pass
             self.wake.clear()
 
     async def sample(self):
         hub=self.hub; now=time.time()
-        frame=await async_get_image(hub.hass,self.cfg["camera"],timeout=10)
+        try:
+            frame=await async_get_image(hub.hass,self.cfg["camera"],timeout=10)
+        except Exception:
+            self.available=False
+            raise RuntimeError("Camera snapshot unavailable")
+        # "Camera available" reflects the camera only, not the inference pipeline.
+        self.available=True
         async with hub.vision_lock:
             image=await hub.run(hub.vision.prepare,frame.content,self.cfg["roi"],self.cfg.get("masks",[]))
             fingerprint=await hub.run(hub.vision.fingerprint,image)
             if fingerprint==self.last_fingerprint:
                 if now-self.last_change>120:
+                    self.available=False
                     raise RuntimeError("Possible frozen camera")
                 # Identical samples are not independent observations.
                 return
@@ -146,6 +159,7 @@ class Worker:
             if high-low<20: raise RuntimeError("Unusable frame")
             signature=await hub.run(hub.vision.visual_signature,image)
             present=await hub.run(hub.vision.vehicle,image)
+            self.error=None
             jpeg=await hub.run(hub.vision.jpeg,image)
             plate=None
             previous_positive=self.last_positive
@@ -164,8 +178,8 @@ class Worker:
                         result=await hub.run(hub.vision.read_plate,image)
                         self.plates.append(result)
                         plate,_=consensus(self.plates)
-                    except Exception:
-                        self.error="Local OCR unavailable"
+                    except Exception as exc:
+                        self.error=str(exc) if isinstance(exc,RuntimeError) else "Local OCR unavailable"
                     self.last_ocr=now
             elif present is False:
                 self.plates.clear()

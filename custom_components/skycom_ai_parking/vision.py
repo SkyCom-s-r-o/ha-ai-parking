@@ -4,8 +4,9 @@ from io import BytesIO
 from pathlib import Path
 
 class Vision:
-    def __init__(self, root):
+    def __init__(self, root, model="yolox_nano.onnx"):
         self.root=Path(root)
+        self.model=model
         self.detector=None
         self.alpr=None
 
@@ -24,7 +25,9 @@ class Vision:
         if not bounds: raise ValueError("Empty ROI")
         return image.crop(bounds)
 
-    def vehicle(self, image):
+    threshold=.45
+
+    def vehicle(self, image, debug=False):
         import numpy as np
         try:
             import onnxruntime as ort
@@ -32,11 +35,11 @@ class Vision:
             raise RuntimeError("Local ONNX Runtime unavailable; configure a supported local inference service") from exc
         from PIL import Image
         if self.detector is None:
-            path=self.root/"yolox_nano.onnx"
+            path=self.root/self.model
             if not path.is_file(): raise RuntimeError("Vehicle model is not installed")
             opts=ort.SessionOptions(); opts.intra_op_num_threads=2
             self.detector=ort.InferenceSession(str(path),sess_options=opts,providers=["CPUExecutionProvider"])
-        size=416
+        size=int(self.detector.get_inputs()[0].shape[2])
         rgb=np.asarray(image)
         h,w=rgb.shape[:2]; ratio=min(size/h,size/w)
         resized=np.asarray(image.resize((max(1,int(w*ratio)),max(1,int(h*ratio))),Image.Resampling.BILINEAR))
@@ -44,7 +47,7 @@ class Vision:
         padded[:resized.shape[0],:resized.shape[1]]=resized[:,:,::-1]
         tensor=np.ascontiguousarray(padded.transpose(2,0,1)[None],dtype=np.float32)
         out=self.detector.run(None,{self.detector.get_inputs()[0].name:tensor})[0][0]
-        if out.shape!=(3549,85): raise RuntimeError("Unexpected YOLOX output")
+        if out.shape!=(sum((size//s)**2 for s in (8,16,32)),85): raise RuntimeError("Unexpected YOLOX output")
         grids=[]; strides=[]
         for s in (8,16,32):
             yy,xx=np.meshgrid(np.arange(size//s),np.arange(size//s),indexing="ij")
@@ -55,7 +58,13 @@ class Vision:
         wh=np.exp(np.clip(out[:,2:4],-10,10))*stride/ratio
         classes=np.argmax(out[:,5:],axis=1)
         scores=out[:,4]*np.max(out[:,5:],axis=1)
-        valid=(np.isin(classes,[2,3,5,7]))&(scores>=.45)&(centers[:,0]>=0)&(centers[:,0]<w)&(centers[:,1]>=0)&(centers[:,1]<h)&(wh[:,0]*wh[:,1]>=w*h*.025)
+        inside=(centers[:,0]>=0)&(centers[:,0]<w)&(centers[:,1]>=0)&(centers[:,1]<h)
+        area=wh[:,0]*wh[:,1]/(w*h)
+        vehicle=np.isin(classes,[2,3,5,7])
+        if debug:
+            order=np.argsort(-scores*(vehicle&inside))[:5]
+            return [{"class":int(classes[i]),"score":round(float(scores[i]),3),"area":round(float(area[i]),3)} for i in order]
+        valid=vehicle&(scores>=self.threshold)&inside&(area>=.025)
         return bool(np.any(valid))
 
     def read_plate(self,image):
@@ -87,3 +96,48 @@ class Vision:
     def distance(self,a,b):
         import numpy as np
         return float(np.mean(np.abs(a-b)))
+
+
+class RemoteVision(Vision):
+    """Same interface, inference delegated to the AI Parking Inference add-on.
+
+    Used where onnxruntime/OpenCV cannot run inside HA Core (HA OS is Alpine/musl).
+    Methods stay synchronous because the hub already runs them in the executor.
+    """
+    def __init__(self, root, url):
+        super().__init__(root)
+        self.url=url.rstrip("/")
+
+    def _post(self, path, image):
+        import json
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError, URLError
+        request=Request(self.url+path,data=self.jpeg(image),headers={"Content-Type":"image/jpeg"},method="POST")
+        try:
+            with urlopen(request,timeout=20) as resp:
+                return json.loads(resp.read())
+        except HTTPError as exc:
+            try: detail=json.loads(exc.read()).get("error")
+            except Exception: detail=None
+            raise RuntimeError("Inference service error: "+str(detail or exc.code)) from exc
+        except (URLError,TimeoutError,OSError) as exc:
+            raise RuntimeError("Inference service unreachable") from exc
+
+    def vehicle(self, image):
+        return bool(self._post("/vehicle",image)["present"])
+
+    def read_plate(self, image):
+        body=self._post("/plate",image)
+        plate,conf=body.get("plate"),body.get("confidence")
+        return (plate,float(conf)) if plate and conf is not None else (None,None)
+
+    def healthy(self):
+        from urllib.request import urlopen
+        try:
+            with urlopen(self.url+"/health",timeout=3) as resp: return resp.status==200
+        except Exception: return False
+
+
+def local_runtime_available():
+    import importlib.util
+    return importlib.util.find_spec("onnxruntime") is not None and importlib.util.find_spec("fast_alpr") is not None

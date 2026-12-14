@@ -18,7 +18,7 @@ async def async_setup_entry(hass,entry):
         hass.data[DOMAIN+"_registered"]=True
     await panel_custom.async_register_panel(hass,webcomponent_name="skycom-ai-parking-panel",
         frontend_url_path="skycom_ai_parking",sidebar_title="AI Parking",sidebar_icon="mdi:parking",
-        module_url="/skycom_ai_parking_static/parking.js?v=0.1.1",require_admin=True)
+        module_url="/skycom_ai_parking_static/parking.js?v=0.2.0",require_admin=True)
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
     return True
 
