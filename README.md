@@ -21,3 +21,7 @@ Vehicle sensor transitions only wake local observation; they never close a sessi
 ## Status
 
 Initial real-camera detection of a vehicle and an empty space was reported on one HA OS installation with YOLOX-S. Real plate recognition and full parking lifecycle are not yet independently verified. See [validation and limitations](docs/VALIDATION.md). Development build, not a production release.
+
+## Example dashboard
+
+See the [anonymized three-view Home Assistant dashboard](examples/README.md) (SK) for live view, history and diagnostics.

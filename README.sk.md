@@ -17,3 +17,7 @@ Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.2.0.
 Predvolený režim je lokálny, bez GPT poplatkov. OpenAI vyžaduje výslovné povolenie. História 90 dní, fotografie 30 dní (predvolene vypnuté). Neznáma EČV zostane neznáma; vypnutie detekčného senzora neznamená odchod.
 
 Na jednej reálnej inštalácii bola hlásená úspešná lokálna detekcia vozidla a prázdneho parkoviska. Čítanie EČV naostro a kompletná relácia ešte nie sú overené. [Známe obmedzenia](docs/VALIDATION.md).
+
+## Ukážkový dashboard
+
+[Anonymizovaný dashboard s tromi pohľadmi](examples/README.md) obsahuje živú kameru, históriu a diagnostiku. Návod na import je v priečinku `examples/`.

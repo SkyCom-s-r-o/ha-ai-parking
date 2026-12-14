@@ -1,0 +1,331 @@
+# Example Lovelace dashboard (SK). Replace example entity IDs with your own.
+# See examples/README.md. No real camera URLs, plate numbers or historical data are included.
+title: AI Parking
+views:
+  - type: sections
+    title: Prehľad
+    path: prehlad
+    icon: mdi:car-info
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Kamera – živý stream
+            icon: mdi:cctv
+          - type: picture-entity
+            entity: camera.example_parking_live
+            camera_view: live
+            show_name: false
+            show_state: false
+            grid_options:
+              columns: full
+          - type: tile
+            entity: binary_sensor.example_parking_camera_available
+            name: Kamera pre AI
+          - type: tile
+            entity: switch.example_parking_monitor_enabled
+            name: Monitoring
+      - type: grid
+        cards:
+          - type: heading
+            heading: Parkovacie miesto
+            icon: mdi:garage
+          - type: markdown
+            content: >-
+              {% set s =
+              states('sensor.example_parking_status') %}
+
+              {% set a =
+              states['sensor.example_parking_status'].attributes if
+              states['sensor.example_parking_status'] is not none else {} %}
+
+              {% set m = {'empty':'🟢 Voľné','occupied':'🚗
+              Obsadené','arrival_pending':'⏳ Prichádza…','departure_pending':'⏳
+              Odchádza…','unknown':'❔ Neznámy stav'} %}
+
+              ## {{ m.get(s, s) }}
+
+              {% if
+              is_state('binary_sensor.example_parking_occupied','on')
+              %}
+
+              **EČV:** {{
+              states('sensor.example_parking_license_plate') |
+              replace('unknown','—') }} · {{
+              states('sensor.example_parking_vehicle_make') |
+              replace('unknown','') }} {{
+              states('sensor.example_parking_vehicle_model') |
+              replace('unknown','') }} {{
+              states('sensor.example_parking_vehicle_color') |
+              replace('unknown','') }}
+
+              **Príchod:** {{
+              as_timestamp(states('sensor.example_parking_arrival_time'),
+              0) | timestamp_custom('%d.%m. %H:%M') }} · **Parkuje:** {{
+              states('sensor.example_parking_parking_duration')
+              }} min
+
+              {% else %}
+
+              Posledné vozidlo: **{{
+              states('sensor.example_parking_last_vehicle') |
+              replace('unknown','—') }}**, odišlo {{
+              as_timestamp(states('sensor.example_parking_last_departure'),
+              0) | timestamp_custom('%d.%m. %H:%M') if
+              states('sensor.example_parking_last_departure')
+              not in ['unknown','unavailable'] else '—' }}
+
+              {% endif %}
+
+              {% if a.error is defined and a.error %}
+
+              > ⚠️ {{ a.error }}
+
+              {% endif %}
+            grid_options:
+              columns: full
+          - type: tile
+            entity: binary_sensor.example_parking_occupied
+            name: Obsadenosť
+          - type: tile
+            entity: sensor.example_parking_license_plate
+            name: EČV
+          - type: tile
+            entity: sensor.example_parking_parking_duration
+            name: Parkuje (min)
+          - type: tile
+            entity: sensor.example_parking_visits_today
+            name: Návštevy dnes
+          - type: button
+            entity: button.example_parking_analyze_now
+            name: Analyzovať teraz
+            icon: mdi:magnify-scan
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.example_parking_analyze_now
+          - type: button
+            entity: button.example_parking_refresh_occupancy
+            name: Obnoviť stav
+            icon: mdi:refresh
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.example_parking_refresh_occupancy
+      - type: grid
+        cards:
+          - type: heading
+            heading: Posledné fotky
+            icon: mdi:image-multiple
+          - type: picture-entity
+            entity: image.example_parking_arrival_photo
+            name: Príchod
+            show_state: false
+            grid_options:
+              columns: 6
+          - type: picture-entity
+            entity: image.example_parking_departure_photo
+            name: Odchod
+            show_state: false
+            grid_options:
+              columns: 6
+          - type: tile
+            entity: sensor.example_parking_last_vehicle
+            name: Posledné vozidlo
+          - type: tile
+            entity: sensor.example_parking_last_departure
+            name: Posledný odchod
+          - type: tile
+            entity: sensor.example_parking_last_parking_duration
+            name: Posledné parkovanie (min)
+  - type: sections
+    title: História
+    path: historia
+    icon: mdi:history
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Príchody a odchody
+            icon: mdi:swap-horizontal
+          - type: logbook
+            hours_to_show: 168
+            grid_options:
+              columns: full
+              rows: 8
+            target:
+              entity_id:
+                - event.example_parking_parking_activity
+                - binary_sensor.example_parking_occupied
+                - sensor.example_parking_license_plate
+          - type: markdown
+            grid_options:
+              columns: full
+            content: >-
+              Kompletná história relácií s fotkami, úpravou EČV a exportom CSV
+              je v paneli **[AI Parking](/skycom_ai_parking)**.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Obsadenosť v čase
+            icon: mdi:chart-timeline
+          - type: history-graph
+            hours_to_show: 48
+            grid_options:
+              columns: full
+            entities:
+              - entity: binary_sensor.example_parking_occupied
+                name: Obsadené
+              - entity: sensor.example_parking_status
+                name: Stav
+              - entity: binary_sensor.example_parking_motion
+                name: Pohyb (kamera)
+          - type: history-graph
+            hours_to_show: 168
+            grid_options:
+              columns: full
+            entities:
+              - entity: sensor.example_parking_visits_today
+                name: Návštevy za deň
+              - entity: sensor.example_parking_last_parking_duration
+                name: Dĺžka parkovania
+  - type: sections
+    title: Debug a monitoring
+    path: debug
+    icon: mdi:bug
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Stav systému
+            icon: mdi:heart-pulse
+          - type: markdown
+            content: >-
+              {% set a =
+              states['sensor.example_parking_status'].attributes if
+              states['sensor.example_parking_status'] is not none else {} %}
+
+              | | |
+
+              |---|---|
+
+              | Stav automatu | `{{
+              states('sensor.example_parking_status') }}` |
+
+              | Kamera (AI) | `{{ a.camera | default('camera.example_parking_snapshot', true) }}` |
+
+              | Kamera dostupná | {{ '✅' if is_state('binary_sensor.example_parking_camera_available','on') else '—' }} |
+
+              | Monitoring | {{ '✅ zapnutý' if is_state('switch.example_parking_monitor_enabled','on') else '⏸️ vypnutý / neznámy' }} |
+
+              | Inference | `{{ a.inference | default('—', true) }}` |
+
+              | Add-on | {{ '✅ beží' if
+              is_state('binary_sensor.skycom_ai_parking_inference_running','on')
+              else '❌ nebeží' }} · CPU {{
+              states('sensor.skycom_ai_parking_inference_cpu_percent') }} % ·
+              RAM {{
+              states('sensor.skycom_ai_parking_inference_memory_percent') }} %
+              |
+
+              | Posledná zmena obrazu | {{ as_timestamp(a.last_frame_change, 0)
+              | timestamp_custom('%H:%M:%S') if a.last_frame_change is defined and a.last_frame_change else '—' }}
+              {% if a.last_frame_change is defined and a.last_frame_change %}({{ ((now() -
+              as_datetime(a.last_frame_change)).total_seconds() | int) }} s){%
+              endif %} |
+
+              | Posledná udalosť | {{ a.last_event | default('—', true) }} |
+
+              | Chyba | {{ ('⚠️ ' ~ a.error) if a.error is defined and a.error else '—' }} |
+
+              | Zdroj EČV | {{
+              states('sensor.example_parking_identification_source')
+              | replace('unknown','—') }} · istota {{
+              states('sensor.example_parking_plate_confidence')
+              | replace('unknown','—') }} |
+            grid_options:
+              columns: full
+          - type: tile
+            entity: binary_sensor.example_parking_camera_available
+            name: Kamera pre AI
+          - type: tile
+            entity: binary_sensor.skycom_ai_parking_inference_running
+            name: Inference add-on
+          - type: tile
+            entity: camera.example_parking_live
+            name: Stream kamera
+          - type: tile
+            entity: camera.example_parking_snapshot
+            name: Snímková kamera
+      - type: grid
+        cards:
+          - type: heading
+            heading: Čo vidí AI (snímková kamera)
+            icon: mdi:eye
+          - type: picture-entity
+            entity: camera.example_parking_snapshot
+            camera_view: auto
+            show_name: false
+            show_state: false
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.example_parking_identification_source
+            name: Zdroj EČV
+          - type: tile
+            entity: sensor.example_parking_plate_confidence
+            name: Istota EČV
+          - type: tile
+            entity: sensor.example_parking_api_calls_today
+            name: API volania dnes
+          - type: tile
+            entity: sensor.example_parking_monthly_ai_cost
+            name: AI náklady (mesiac)
+      - type: grid
+        cards:
+          - type: heading
+            heading: Výkon a dostupnosť
+            icon: mdi:chart-line
+          - type: history-graph
+            hours_to_show: 24
+            grid_options:
+              columns: full
+            entities:
+              - entity: binary_sensor.example_parking_camera_available
+                name: Kamera pre AI
+              - entity: camera.example_parking_live
+                name: Stream
+              - entity: binary_sensor.skycom_ai_parking_inference_running
+                name: Add-on
+          - type: history-graph
+            hours_to_show: 24
+            grid_options:
+              columns: full
+            entities:
+              - entity: sensor.skycom_ai_parking_inference_cpu_percent
+                name: CPU %
+              - entity: sensor.skycom_ai_parking_inference_memory_percent
+                name: RAM %
+          - type: logbook
+            hours_to_show: 24
+            grid_options:
+              columns: full
+              rows: 6
+            target:
+              entity_id:
+                - sensor.example_parking_status
+                - binary_sensor.example_parking_camera_available
+                - camera.example_parking_live
+                - binary_sensor.example_parking_vehicle
+                - binary_sensor.skycom_ai_parking_inference_running
+          - type: tile
+            entity: update.ai_parking_by_skycom
+            name: Integrácia – aktualizácia
+          - type: tile
+            entity: update.skycom_ai_parking_inference_update
+            name: Add-on – aktualizácia
