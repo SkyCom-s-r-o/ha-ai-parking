@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.2.0.
+Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.2.1.
 
 ## Inštalácia na HA OS
 

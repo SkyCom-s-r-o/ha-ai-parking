@@ -24,3 +24,11 @@ class ParkingSensor(ParkingEntity,SensorEntity):
         if self.key=="arrival":return datetime.fromtimestamp(row["arrival"],timezone.utc)
         if self.key=="duration":return round((datetime.now(timezone.utc).timestamp()-row["arrival"])/60,1)
         return row.get(self.key)
+    @property
+    def extra_state_attributes(self):
+        if self.key!="status": return None
+        w=self.worker
+        changed=datetime.fromtimestamp(w.last_change,timezone.utc).isoformat() if w.last_change else None
+        return {"error":w.error,"camera":w.cfg["camera"],"camera_available":w.available,"enabled":w.enabled,
+                "inference":"remote" if getattr(w.hub.vision,"url",None) else "local","last_frame_change":changed,
+                "last_event":(w.last_event or {}).get("type")}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (status diagnostics)
+
+- Expose seven diagnostic attributes on the Status sensor: error, camera, camera_available, enabled, inference, last_frame_change, last_event. Report inference mode (`local` or `remote`) rather than exposing the configured service URL in entity state.
+- Keep the anonymized YAML dashboard and provide equivalent JSON plus a generator. No database or inference app changes.
+
 ## 0.2.0 (inference add-on)
 
 - Support local and repository-derived Supervisor addresses, configurable snapshot intervals and optional bearer authentication. Add readiness gating, no redirects/proxies for local HTTP client, UI settings, architecture build checks and documentation.

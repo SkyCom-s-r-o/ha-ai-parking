@@ -25,8 +25,12 @@
 | `binary_sensor.skycom_ai_parking_inference_running`, `sensor.skycom_ai_parking_inference_*_percent` | Supervisor app monitoring entities, if enabled |
 | `update.ai_parking_by_skycom`, `update.skycom_ai_parking_inference_update` | Integration/app update entities, if available |
 
-Remove cards or graph series for optional entities that are not available. Some advanced debug attributes (`inference`, `last_frame_change`, `last_event`, `error`) were supplied by the originating installation and may not be exposed by the current public version; missing values are shown as dashes. The complete parking session history is in the AI Parking panel, not the HA logbook. HA Recorder has its own retention policy; review access to camera images, plates and history.
+Remove cards or graph series for optional entities that are not available. Version 0.2.1 exposes `error`, `camera`, `camera_available`, `enabled`, `inference` (local/remote), `last_frame_change` (UTC ISO timestamp or null), and `last_event` (event type or null) on the Status sensor. Missing values are shown as dashes. These attributes are part of HA entity state; consider excluding the status sensor from Recorder if frequent frame-change timestamps cause unwanted history growth. The complete parking session history is in the AI Parking panel, not the HA logbook. HA Recorder has its own retention policy; review access to camera images, plates and history.
 
-**SK:** Vytvor nový dashboard, otvor editor surovej konfigurácie a vlož YAML. Nahraď všetky ukážkové entity vlastnými identifikátormi (aj v Jinja šablónach). Voliteľné karty bez dostupnej entity odstráň. Fotografie vyžadujú zapnuté ukladanie. Diagnostické atribúty môžu závisieť od verzie integrácie. Ukážka neobsahuje skutočné EČV, zábery, údaje o návštevách ani adresy kamier.
+**SK:** Vytvor nový dashboard, otvor editor surovej konfigurácie a vlož YAML. Nahraď všetky ukážkové entity vlastnými identifikátormi (aj v Jinja šablónach). Voliteľné karty bez dostupnej entity odstráň. Fotografie vyžadujú zapnuté ukladanie. Diagnostické atribúty sú dostupné od 0.2.1. Ukážka neobsahuje skutočné EČV, zábery, údaje o návštevách ani adresy kamier.
 
 This is a configurable example, not an automatically installed dashboard.
+
+## JSON / generator
+
+[`dashboard.json`](dashboard.json) is equivalent to the YAML example. The YAML is the canonical source. To regenerate JSON, install PyYAML (`python -m pip install PyYAML`) and run `python examples/dashboard_generator.py > examples/dashboard.json` from the repository root. You can also pass your own YAML path to the generator. Keep personal entity IDs in your local copy only.

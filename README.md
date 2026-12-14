@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimental local-first parking monitoring for Home Assistant, v0.2.0. [Slovensky](README.sk.md).
+Experimental local-first parking monitoring for Home Assistant, v0.2.1. [Slovensky](README.sk.md).
 
 ## Installation on HA OS
 
