@@ -12,4 +12,4 @@ Before publishing a stable release:
 - Test retention, crash consistency, photo orphan cleanup, reload cancellation, and unauthorized access.
 - Do not represent CI core unit tests or syntax checks as a complete HA installation test.
 
-- 0.1.1: HA configuration and UI are decoupled from native dependencies. On HA OS without compatible ONNX/OpenCV packages, monitoring remains unknown and ANPR is unavailable. A separate local inference runtime is still required. This is an installation hotfix, not a complete HA OS inference solution.
+- 0.2.0: the bundled glibc inference app is the HA OS solution. Real vehicle/empty detection was reported by the original installer on one camera; actual plate OCR, session lifecycle and long-duration reliability are pending. CI builds and tests the two image architectures separately. Token is optional for backwards compatibility; keep the service on the private Supervisor network.

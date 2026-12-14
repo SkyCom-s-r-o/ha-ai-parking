@@ -10,7 +10,7 @@ from homeassistant.components.camera import async_get_image
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
-from .const import DEFAULTS, DEFAULT_INFERENCE_URL
+from .const import DEFAULTS, DEFAULT_INFERENCE_URLS
 from .core import Store, Machine, consensus
 from .vision import Vision, RemoteVision, local_runtime_available
 from .cloud import recognize
@@ -37,10 +37,9 @@ class Hub:
     async def start(self):
         self.store=await self.run(Store,self.root/"parking.sqlite3")
         # Native ML wheels are unavailable on HA OS (musl); use the inference add-on there.
-        url=self.cfg.get("inference_url") or ("" if await self.run(local_runtime_available) else DEFAULT_INFERENCE_URL)
-        if url:
-            self.vision=RemoteVision(self.root/"models",url)
-            _LOG.info("AI Parking uses inference service %s",url)
+        await self.configure_vision()
+
+        
         spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":False}]
         for cfg in spaces:
             worker=Worker(self,cfg)
@@ -50,6 +49,15 @@ class Hub:
             if cfg.get("trigger"):
                 self.listeners.append(async_track_state_change_event(self.hass,[cfg["trigger"]],worker.trigger))
         self.maintenance=self.hass.async_create_background_task(self.cleanup(),"AI Parking retention")
+
+    async def configure_vision(self):
+        url=self.cfg.get("inference_url")
+        async with self.vision_lock:
+            if url or not await self.run(local_runtime_available):
+                self.vision=RemoteVision(self.root/"models",url or DEFAULT_INFERENCE_URLS,self.cfg.get("inference_token",""))
+                _LOG.info("AI Parking uses a local inference service")
+            else:
+                self.vision=Vision(self.root/"models")
 
     async def stop(self):
         for unsub in self.listeners: unsub()
@@ -128,7 +136,7 @@ class Worker:
                 await self.hub.run(self.machine.observe,None,time.time())
                 self.notify()
                 _LOG.debug("Parking observation failed: %s",self.error)
-            delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (15 if self.machine.state=="occupied" or self.cfg.get("trigger") else 3)
+            delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (self.hub.cfg["occupied_interval"] if self.machine.state=="occupied" else self.hub.cfg["trigger_interval"] if self.cfg.get("trigger") else self.hub.cfg["empty_interval"])
             if failed or not self.available or not self.enabled: delay=30
             try: await asyncio.wait_for(self.wake.wait(),delay)
             except TimeoutError: pass

@@ -13,7 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m compileall -q custom_components
+      - run: python -m pip install Pillow==13.0.0
+      - run: python -m compileall -q custom_components addon
       - run: python -m unittest discover -s tests -v
       - uses: actions/setup-node@v4
         with:

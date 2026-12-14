@@ -104,27 +104,45 @@ class RemoteVision(Vision):
     Used where onnxruntime/OpenCV cannot run inside HA Core (HA OS is Alpine/musl).
     Methods stay synchronous because the hub already runs them in the executor.
     """
-    def __init__(self, root, url):
+    def __init__(self, root, url, token=""):
         super().__init__(root)
-        self.url=url.rstrip("/")
+        self.urls=tuple(u.rstrip("/") for u in ([url] if isinstance(url,str) else url))
+        self.url=self.urls[0]
+        self.token=token
+
+    def _open(self, request, timeout):
+        from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        return build_opener(ProxyHandler({}),NoRedirect()).open(request,timeout=timeout)
 
     def _post(self, path, image):
         import json
-        from urllib.request import Request, urlopen
+        from urllib.request import Request
         from urllib.error import HTTPError, URLError
-        request=Request(self.url+path,data=self.jpeg(image),headers={"Content-Type":"image/jpeg"},method="POST")
-        try:
-            with urlopen(request,timeout=20) as resp:
-                return json.loads(resp.read())
-        except HTTPError as exc:
-            try: detail=json.loads(exc.read()).get("error")
-            except Exception: detail=None
-            raise RuntimeError("Inference service error: "+str(detail or exc.code)) from exc
-        except (URLError,TimeoutError,OSError) as exc:
-            raise RuntimeError("Inference service unreachable") from exc
+        headers={"Content-Type":"image/jpeg"}
+        if self.token: headers["Authorization"]="Bearer "+self.token
+        data=self.jpeg(image)
+        for url in dict.fromkeys((self.url,*self.urls)):
+            request=Request(url+path,data=data,headers=headers,method="POST")
+            try:
+                with self._open(request,20) as resp:
+                    result=json.loads(resp.read(65536))
+                self.url=url
+                return result
+            except HTTPError as exc:
+                try: detail=json.loads(exc.read(4096)).get("error")
+                except Exception: detail=None
+                raise RuntimeError("Inference service error: "+str(detail or exc.code)) from exc
+            except (URLError,TimeoutError,OSError):
+                continue
+        raise RuntimeError("Inference service unreachable")
 
     def vehicle(self, image):
-        return bool(self._post("/vehicle",image)["present"])
+        value=self._post("/vehicle",image).get("present")
+        if type(value) is not bool: raise RuntimeError("Invalid inference response")
+        return value
 
     def read_plate(self, image):
         body=self._post("/plate",image)
@@ -132,10 +150,16 @@ class RemoteVision(Vision):
         return (plate,float(conf)) if plate and conf is not None else (None,None)
 
     def healthy(self):
-        from urllib.request import urlopen
-        try:
-            with urlopen(self.url+"/health",timeout=3) as resp: return resp.status==200
-        except Exception: return False
+        from urllib.request import Request
+        headers={"Authorization":"Bearer "+self.token} if self.token else {}
+        for url in dict.fromkeys((self.url,*self.urls)):
+            try:
+                with self._open(Request(url+"/health",headers=headers),3) as resp:
+                    if resp.status==200:
+                        self.url=url
+                        return True
+            except Exception: pass
+        return False
 
 
 def local_runtime_available():

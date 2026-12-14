@@ -1,19 +1,23 @@
 # AI Parking by SkyCom
 
-Experimental local-first Home Assistant integration (0.1.1). The UI and configuration no longer require ONNX or FastALPR to be installed into HA Core. Missing inference support leaves monitoring in unknown state rather than preventing configuration.
+Experimental local-first parking monitoring for Home Assistant, v0.2.0. [Slovensky](README.sk.md).
 
-Local-first parking session monitoring for Home Assistant. Development build, not a validated production release.
+## Installation on HA OS
 
-## Installation
-1. Add this repository as a custom integration in HACS/Marketplace, or obtain the ZIP from CI and extract its contents into `/config/custom_components/skycom_ai_parking/`.
-2. Restart Home Assistant and add **AI Parking by SkyCom** from Settings > Devices & services.
-3. Before enabling monitoring, install the official YOLOX-Nano 416 ONNX weights into `/config/.storage/skycom_ai_parking/models/yolox_nano.onnx`. See [model notes](docs/MODELS.md). Do not use untrusted weights.
-4. Open **AI Parking** in the sidebar (administrator only). Edit the camera's parking polygon and privacy masks, then save to enable monitoring. Initial monitoring is disabled until the zone is saved. Add further spaces from the same panel.
-5. Local mode is default. FastALPR may download its models on first use; thereafter local inference should work offline if cached. Cloud mode requires explicit opt-in and your own API key.
-6. For the optional card add a dashboard resource `/skycom_ai_parking_static/parking.js` as JavaScript module in dashboard settings and choose AI Parking by SkyCom. No YAML necessary.
+1. Add this repository as a custom integration in HACS/Marketplace and download the main branch (or extract the CI ZIP into `/config/custom_components/skycom_ai_parking/`).
+2. In Settings > Apps (Add-ons) > App store > Repositories add `https://github.com/SkyCom-s-r-o/ha-ai-parking`. Install and start **SkyCom AI Parking Inference**. Initial build requires internet for pinned packages and models. Enable start on boot.
+3. Restart HA and add AI Parking by SkyCom under Devices & services. Open the administrator-only AI Parking sidebar panel.
+4. Choose the camera's high-resolution snapshot entity, set the parking ROI and privacy masks, save to enable monitoring. Set the optional trigger sensor if available.
+5. The integration automatically tries the local and repository-based Supervisor hostnames when native ML is unavailable. For another trusted instance, set `inference_url` in AI Parking settings. A matching optional inference token can be configured in both the app and integration; do not expose port 8099 to the internet or publish it to the LAN.
+6. Set monitoring intervals in settings; defaults: 3 s when empty without trigger, 15 s with trigger, 15 s occupied, 2 s pending confirmation. Increase intervals if the camera is overloaded.
+7. For the optional Lovelace card add `/skycom_ai_parking_static/parking.js` as a JavaScript module resource and choose AI Parking by SkyCom.
 
-## Behaviour
-Vehicle sensor transitions only wake local observation; they never close a session. Three distinct observations with debounce confirm transitions. SQLite preserves open sessions and paid-call reservations. The cloud is never polled in steady occupied state. Photos default off; ROI and masks are applied before cloud calls. The panel and history API are admin-only in this build.
+On a self-managed glibc Python environment native inference remains possible; see [models](docs/MODELS.md). Do not install native wheels manually into managed HA Core.
 
-## Status / limitations
-This is an experimental v0.1.0 implementation, not a field-tested release. A real HA installation, dependency compatibility, model inference, privacy masks, permissions and camera reliability must be verified before use. Cloud plate text requires matching readings from two different images and is labelled cloud_consensus (not guaranteed correct); optional departure fallback is not yet wired. Some requested statistics, translations, native subentries, subscriptions and diagnostics remain incomplete. See docs/VALIDATION.md.
+## Behaviour and privacy
+
+Vehicle sensor transitions only wake local observation; they never close a session. Three distinct observations with debounce confirm transitions. SQLite preserves open sessions and paid-call reservations. The cloud is never polled in steady occupied state. Local mode is default; OpenAI is opt-in. Photos default off; ROI and masks are applied before cloud or inference requests. History defaults to 90 days, photos to 30. The panel and history API are admin-only. Local inference needs no OpenAI subscription.
+
+## Status
+
+Initial real-camera detection of a vehicle and an empty space was reported on one HA OS installation with YOLOX-S. Real plate recognition and full parking lifecycle are not yet independently verified. See [validation and limitations](docs/VALIDATION.md). Development build, not a production release.

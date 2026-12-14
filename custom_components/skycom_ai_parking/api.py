@@ -98,13 +98,24 @@ async def request(hass,connection,msg):
                 elif isinstance(default,(int,float)):
                     values[k]=type(default)(d[k])
                     if not 0<=values[k]<=10000:raise ValueError("Invalid setting")
-                    if k in ("arrival_seconds","departure_seconds") and values[k]<3:raise ValueError("Debounce must be at least three seconds")
+                    if k in ("arrival_seconds","departure_seconds","empty_interval","occupied_interval","trigger_interval") and values[k]<3:raise ValueError("Debounce must be at least three seconds")
                     if k in ("input_price","output_price") and values[k]<=0:raise ValueError("Token price must be positive")
                 else:values[k]=str(d[k])[:100]
             if values.get("mode",hub.cfg["mode"]) not in ("local","eco","enhanced","cloud"):raise ValueError("Invalid mode")
             if d.get("api_key"):values["api_key"]=str(d["api_key"])
+            if "inference_url" in values and values["inference_url"]:
+                from urllib.parse import urlsplit
+                url=urlsplit(values["inference_url"])
+                if url.scheme not in ("http","https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+                    raise ValueError("Invalid inference service URL")
+            if d.get("inference_token"):
+                values["inference_token"]=str(d["inference_token"])[:512]
+            if d.get("clear_inference_token"):
+                values["inference_token"]=""
+            reconfigure=any(k in values and values[k]!=hub.cfg.get(k) for k in ("inference_url","inference_token"))
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,**values})
             hub.cfg.update(values)
+            if reconfigure: await hub.configure_vision()
             for w in hub.spaces.values():
                 w.machine.arrival=hub.cfg["arrival_seconds"];w.machine.departure=hub.cfg["departure_seconds"]
             result=True

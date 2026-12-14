@@ -2,6 +2,8 @@
 
 ## 0.2.0 (inference add-on)
 
+- Support local and repository-derived Supervisor addresses, configurable snapshot intervals and optional bearer authentication. Add readiness gating, no redirects/proxies for local HTTP client, UI settings, architecture build checks and documentation.
+
 - New Home Assistant add-on `addon/skycom_ai_parking_inference` (Debian/glibc) that runs YOLOX-Nano vehicle detection and FastALPR plate OCR over an internal HTTP API. HA OS Core (Alpine/musl) cannot load onnxruntime/OpenCV wheels, so the integration now uses the add-on automatically when the native runtime is missing (`inference_url` option overrides the address).
 - `Camera available` now reflects only whether a snapshot was fetched; inference failures are reported in the space error/status instead of marking the camera offline.
 - Failed inference retries back off to 30 s.

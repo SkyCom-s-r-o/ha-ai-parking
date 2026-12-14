@@ -1,0 +1,37 @@
+name: Inference image
+on:
+  push:
+    paths:
+      - 'addon/**'
+      - '.github/workflows/addon.yml'
+  pull_request:
+    paths:
+      - 'addon/**'
+      - '.github/workflows/addon.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --tag parking-inference:test addon/skycom_ai_parking_inference
+      - name: Verify startup, readiness and authentication offline
+        run: |
+          docker run -d --name parking-test --network none -e INFERENCE_TOKEN=ci-test-token parking-inference:test
+          trap 'docker logs parking-test; docker rm -f parking-test' EXIT
+          for i in $(seq 1 60); do
+            if docker exec parking-test python -c "import urllib.request; r=urllib.request.Request('http://127.0.0.1:8099/health',headers={'Authorization':'Bearer ci-test-token'}); assert urllib.request.urlopen(r,timeout=3).status==200"; then break; fi
+            sleep 2
+          done
+          docker exec parking-test python -c "import urllib.request,urllib.error; r=urllib.request.Request('http://127.0.0.1:8099/health',headers={'Authorization':'Bearer ci-test-token'}); assert urllib.request.urlopen(r,timeout=3).status==200"
+          docker exec parking-test python -c "import urllib.request,urllib.error; exec('try:\\n urllib.request.urlopen(\'http://127.0.0.1:8099/health\')\\nexcept urllib.error.HTTPError as e:\\n assert e.code==401\\nelse:\\n raise AssertionError(\'Missing authentication\')')"
