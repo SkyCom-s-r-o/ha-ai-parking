@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "AI Parking by SkyCom",
+        "description": "Select the initial parking camera. Configure zones in the AI Parking panel.",
+        "data": {
+          "name": "Parking space name",
+          "camera": "Camera",
+          "trigger": "Vehicle detection sensor (optional)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "AI Parking is already configured."
+    }
+  }
+}

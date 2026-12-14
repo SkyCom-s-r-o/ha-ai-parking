@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "AI Parking by SkyCom",
+        "description": "Vyber kameru. Parkovacie zóny nastavíš v paneli AI Parking.",
+        "data": {
+          "name": "Názov parkovacieho miesta",
+          "camera": "Kamera",
+          "trigger": "Detekčný senzor vozidla (voliteľný)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "AI Parking je už nakonfigurovaný."
+    }
+  }
+}
