@@ -1,0 +1,23 @@
+{
+  "domain": "skycom_ai_parking",
+  "name": "AI Parking by SkyCom",
+  "version": "0.1.0",
+  "documentation": "https://github.com/SkyCom-s-r-o/ha-ai-parking",
+  "issue_tracker": "https://github.com/SkyCom-s-r-o/ha-ai-parking/issues",
+  "codeowners": [
+    "@SkyCom-s-r-o"
+  ],
+  "config_flow": true,
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "dependencies": [
+    "frontend",
+    "http",
+    "websocket_api",
+    "camera"
+  ],
+  "requirements": [
+    "fast-alpr[onnx]==0.3.0",
+    "onnxruntime>=1.20.0"
+  ]
+}
