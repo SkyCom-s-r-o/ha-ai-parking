@@ -80,3 +80,7 @@ class Vision:
         import numpy as np
         a=np.asarray(image.convert("L").resize((16,16)),dtype=float)
         return (a-a.mean())/(a.std()+1)
+
+    def distance(self,a,b):
+        import numpy as np
+        return float(np.mean(np.abs(a-b)))

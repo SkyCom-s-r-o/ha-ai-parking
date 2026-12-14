@@ -101,7 +101,12 @@ class Store:
                 self.db.execute("INSERT INTO audit VALUES(?,?,?)",(sid,time.time(),json.dumps(list(values))))
             else:
                 old=self.rows("SELECT * FROM sessions WHERE id=?",(sid,))
-                if not old or old[0]["source"]=="manual":
+                if not old:
+                    return
+                if old[0]["source"]=="manual":
+                    values={k:v for k,v in values.items() if k in ("arrival_photo","departure_photo")}
+                    if not values:return
+                if old[0]["plate"] and values.get("source")=="cloud_consensus":
                     return
             self.db.execute("UPDATE sessions SET "+",".join(k+"=?" for k in values)+" WHERE id=?",
                             (*values.values(),sid))

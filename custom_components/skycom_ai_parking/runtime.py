@@ -36,7 +36,7 @@ class Hub:
 
     async def start(self):
         self.store=await self.run(Store,self.root/"parking.sqlite3")
-        spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":True}]
+        spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":False}]
         for cfg in spaces:
             worker=Worker(self,cfg)
             self.spaces[cfg["id"]]=worker
@@ -54,7 +54,7 @@ class Hub:
             w.stopping=True; w.wake.set()
         self.maintenance.cancel()
         await asyncio.gather(*self.workers.values(),return_exceptions=True)
-        for t in list(self.tasks): t.cancel()
+        await asyncio.gather(*list(self.tasks),return_exceptions=True)
         await asyncio.gather(*jobs,return_exceptions=True)
         await self.run(self.store.close)
 
@@ -91,6 +91,8 @@ class Worker:
         self.frames=deque(maxlen=5); self.plates=deque(maxlen=4)
         self.latest=None; self.last_fingerprint=None; self.last_change=0
         self.last_ocr=0; self.last_positive=None
+        self.empty_reference=None
+        self.last_signature=None
         self.last_event=None
 
     def trigger(self,event):
@@ -140,9 +142,18 @@ class Worker:
             stats=await hub.run(image.convert,"L")
             low,high=await hub.run(stats.getextrema)
             if high-low<20: raise RuntimeError("Unusable frame")
+            signature=await hub.run(hub.vision.visual_signature,image)
             present=await hub.run(hub.vision.vehicle,image)
             jpeg=await hub.run(hub.vision.jpeg,image)
             plate=None
+            previous_positive=self.last_positive
+            # A large visual change with a detector miss while occupied is ambiguous
+            # unless we also have an empty reference; do not infer departure from occlusion.
+            if not present and self.current and self.empty_reference is not None:
+                distance=await hub.run(hub.vision.distance,signature,self.empty_reference)
+                if distance>.85: present=None
+            if present is False and not self.current:
+                self.empty_reference=signature
             if present:
                 self.frames.append((fingerprint,jpeg))
                 # Periodic LOCAL OCR only, never periodic GPT. Accelerate pending arrival.
@@ -154,7 +165,7 @@ class Worker:
                     except Exception:
                         self.error="Local OCR unavailable"
                     self.last_ocr=now
-            else:
+            elif present is False:
                 self.plates.clear()
         if present:
             self.last_positive=jpeg
@@ -163,8 +174,8 @@ class Worker:
         if event:
             action,sid=event
             old=self.current
-            if action in ("departure","replacement") and old and hub.cfg["photos"] and self.last_positive:
-                name=await hub.run(hub.write_photo,self.last_positive)
+            if action in ("departure","replacement") and old and hub.cfg["photos"] and (previous_positive if action=="replacement" else self.last_positive):
+                name=await hub.run(hub.write_photo,previous_positive if action=="replacement" else self.last_positive)
                 await hub.run(hub.store.identify,old["id"],{"departure_photo":name})
             if action in ("arrival","replacement"):
                 if hub.cfg["photos"]:
@@ -173,9 +184,16 @@ class Worker:
                 hub.spawn(self.identify(sid,list(self.frames),list(self.plates),"arrival"))
             if action in ("departure","replacement"):
                 self.frames.clear(); self.plates.clear()
+                if action=="departure": self.last_positive=None
+                else: self.frames.append((fingerprint,jpeg))
             self.last_event={"type":action,"session_id":sid,"at":now}
             hub.hass.bus.async_fire("skycom_ai_parking_"+action,{"space_id":self.id,"session_id":sid})
         self.current=await hub.run(hub.store.current,self.id)
+        if present and plate and self.current and not self.current["plate"]:
+            value,confidence=consensus(self.plates)
+            if value:
+                await hub.run(hub.store.identify,self.current["id"],{"plate":value,"confidence":confidence,"source":"local"})
+                self.current=await hub.run(hub.store.current,self.id)
         self.notify()
 
     async def identify(self,sid,frames,plates,reason):
@@ -191,23 +209,36 @@ class Worker:
             await hub.run(hub.store.identify,sid,values)
         else: known=[]
         if frames and cfg["mode"]!="local" and (reason=="manual" or cfg["mode"]=="cloud" or not plate or (cfg["mode"]=="enhanced" and not known)):
-            async with hub.ai_lock:
-                # Downscale cloud image to bound input tokens, preserving private masks.
-                from io import BytesIO
-                from PIL import Image
-                def prepare():
-                    image=Image.open(BytesIO(frames[-1][1])); image.thumbnail((1024,768))
-                    return hub.vision.jpeg(image)
-                jpeg=await hub.run(prepare)
-                result=await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,cfg,sid,self.id,dt_util.now().date().isoformat(),reason,jpeg)
-                if result:
-                    # An uncorroborated language-model plate is not a confirmed registration.
-                    result.pop("plate",None)
-                    if plate: result["source"]="local+cloud"
-                    await hub.run(hub.store.identify,sid,result)
+            from io import BytesIO
+            from PIL import Image
+            def prepare(data):
+                image=Image.open(BytesIO(data)); image.thumbnail((1024,768))
+                return hub.vision.jpeg(image)
+            async def call(data,why):
+                if not self.enabled or self.stopping or hub.cfg["mode"]=="local": return None
+                current=await hub.run(hub.store.current,self.id)
+                if not current or current["id"]!=sid:return None
+                jpeg=await hub.run(prepare,data)
+                async with hub.ai_lock:
+                    if hub.cfg["mode"]=="local":return None
+                    return await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,dict(hub.cfg),sid,self.id,dt_util.now().date().isoformat(),why,jpeg)
+            result=await call(frames[-1][1],reason)
+            if result:
+                candidate=result.pop("plate",None)
+                if plate: result["source"]="local+cloud"
+                await hub.run(hub.store.identify,sid,result)
+                # Independent frames and bounded second attempt. Never silently accept a
+                # single language-model reading. Cloud consensus remains an estimate.
+                if not plate and candidate and len(frames)>=2 and reason=="arrival":
+                    await asyncio.sleep(15)
+                    current=await hub.run(hub.store.current,self.id)
+                    if current and current["id"]==sid and not current["plate"]:
+                        second=await call(frames[-2][1],"retry")
+                        if second and second.get("plate")==candidate:
+                            await hub.run(hub.store.identify,sid,{"plate":candidate,"source":"cloud_consensus","confidence":None})
         self.current=await hub.run(hub.store.current,self.id)
         self.notify()
 
     async def manual(self):
-        if self.current and self.frames:
+        if self.enabled and self.available and self.current and self.frames:
             await self.identify(self.current["id"],list(self.frames),list(self.plates),"manual")

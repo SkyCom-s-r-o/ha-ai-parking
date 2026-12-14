@@ -44,7 +44,10 @@ async def request(hass,connection,msg):
             await hub.run(write);result=True
         elif action=="correct":
             fields={k:(str(d[k])[:80] if d[k] else None) for k in ("plate","make","model","color","vehicle_type") if k in d}
-            await hub.run(store.identify,str(d["id"]),fields,True);result=True
+            await hub.run(store.identify,str(d["id"]),fields,True)
+            for w in hub.spaces.values():
+                w.current=await hub.run(store.current,w.id);w.notify()
+            result=True
         elif action=="delete":
             paths=await hub.run(store.delete,str(d["id"]));await hub.run(hub.remove_photos,paths);result=True
         elif action=="export":
@@ -88,11 +91,16 @@ async def request(hass,connection,msg):
                 elif isinstance(default,(int,float)):
                     values[k]=type(default)(d[k])
                     if not 0<=values[k]<=10000:raise ValueError("Invalid setting")
+                    if k in ("arrival_seconds","departure_seconds") and values[k]<3:raise ValueError("Debounce must be at least three seconds")
+                    if k in ("input_price","output_price") and values[k]<=0:raise ValueError("Token price must be positive")
                 else:values[k]=str(d[k])[:100]
             if values.get("mode",hub.cfg["mode"]) not in ("local","eco","enhanced","cloud"):raise ValueError("Invalid mode")
             if d.get("api_key"):values["api_key"]=str(d["api_key"])
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,**values})
-            hub.cfg.update(values);result=True
+            hub.cfg.update(values)
+            for w in hub.spaces.values():
+                w.machine.arrival=hub.cfg["arrival_seconds"];w.machine.departure=hub.cfg["departure_seconds"]
+            result=True
         elif action=="analyze":
             await hub.spaces[d["space"]].manual();result=True
         else:raise ValueError("Unknown action")
