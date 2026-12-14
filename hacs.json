@@ -1,7 +1,6 @@
 {
   "name": "AI Parking by SkyCom",
   "render_readme": true,
-  "zip_release": true,
-  "filename": "skycom_ai_parking.zip",
+  "zip_release": false,
   "homeassistant": "2026.1.0"
 }
