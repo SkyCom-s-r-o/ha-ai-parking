@@ -236,14 +236,15 @@ class Worker(ArrivalMixin):
             if present is False and not self.current:
                 self.empty_reference=signature
             if present:
-                self.frames.append((candidate.digest,ocr_jpeg))
+                parked=await hub.run(evidence_frame,now,jpeg)
+                self.frames.append(parked)
                 # Arrival OCR is decoupled from occupancy confirmation. Periodic LOCAL
                 # OCR remains available for late identification/replacement, never GPT.
-                if self.current and not self.arrival_busy() and hub.cfg["mode"]!="cloud" and now-self.last_ocr>=10:
+                if self.current and not self.arrival_busy() and hub.cfg["mode"]!="cloud" and (now-self.last_ocr>=10 or (self.machine.pending and self.machine.pending[0]=="replacement")):
                     try:
-                        reading=await hub.run(hub.vision.read_plate,ocr_image)
-                        if all(f.digest!=candidate.digest for f,_ in self.plate_samples):
-                            self.plate_samples.append((candidate,reading))
+                        reading=await hub.run(hub.vision.read_plate,image)
+                        if all(f.digest!=parked.digest for f,_ in self.plate_samples):
+                            self.plate_samples.append((parked,reading))
                         self.plates=deque((v for _,v in self.plate_samples),maxlen=4)
                         plate,_=consensus(self.plates)
                     except Exception:
@@ -305,7 +306,9 @@ class Worker(ArrivalMixin):
                 if action=="departure":
                     self.last_positive=None
                     self.capture_epoch+=1
-                else: self.evidence.append(candidate)
+                else:
+                    self.evidence.append(candidate)
+                    self.frames.append(parked)
         self.current=await hub.run(hub.store.current,self.id)
         if present and plate and self.current and not self.current["plate"]:
             value,confidence=consensus(self.plates)
@@ -329,6 +332,6 @@ class Worker(ArrivalMixin):
     async def manual(self):
         if not (self.enabled and self.available and self.current): return
         sid=self.current["id"]
-        batch=candidates(self.evidence.between(self.current["arrival"],time.time()),self.current["arrival"],time.time(),10)
+        batch=candidates(list(self.frames),self.current["arrival"],time.time(),5)
         if not batch:return
         await self.identify_batch(sid,batch,"manual",self.capture_epoch)

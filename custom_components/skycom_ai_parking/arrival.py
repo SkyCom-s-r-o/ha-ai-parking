@@ -29,7 +29,7 @@ class ArrivalMixin:
     async def active(self,sid,epoch=None):
         if not self.enabled or self.stopping or (epoch is not None and epoch!=self.capture_epoch): return False
         row=await self.hub.run(self.hub.store.current,self.id)
-        return bool(row and row["id"]==sid)
+        return bool(row and row["id"]==sid and (epoch is None or epoch==self.capture_epoch))
 
     async def publish_ready(self,ctx):
         async with self.publish_lock:
@@ -64,7 +64,9 @@ class ArrivalMixin:
         name=None
         # Commit plate and selected photo together so notification payloads cannot
         # observe a new plate paired with the old generic image.
-        if hub.cfg["photos"] and best and not row.get("identified_at"):
+        # Do not silently substitute a photo taken minutes into a visit.
+        in_arrival_window=best and row.get("confirmed_at") and row["arrival"]-10<=best.at<=row["confirmed_at"]+15
+        if hub.cfg["photos"] and in_arrival_window and not row.get("identified_at"):
             name=await hub.run(hub.write_photo,best.jpeg)
             values.update(arrival_photo=name,arrival_photo_at=best.at)
         if not await self.active(sid,epoch):
@@ -114,7 +116,7 @@ class ArrivalMixin:
                 await self.read_batch(sid,remaining,readings,seen,details,ctx["epoch"])
             await self.resolve_batch(sid,batch,readings,details,"arrival",ctx["expected"],ctx["epoch"])
         except Exception:
-            self.error="Arrival identification unavailable"
+            if await self.active(sid,ctx["epoch"]):self.error="Arrival identification unavailable"
         finally:
             ctx["busy"]=False
             await self.publish_ready(ctx)

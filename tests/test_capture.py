@@ -1,0 +1,59 @@
+import importlib.util
+import sys
+import unittest
+from io import BytesIO
+from pathlib import Path
+from PIL import Image, ImageDraw
+
+ROOT=Path(__file__).parents[1]
+def load(name,path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec);sys.modules[name]=module
+    spec.loader.exec_module(module)
+    return module
+cap=load("parking_capture",ROOT/"custom_components/skycom_ai_parking/capture.py")
+stream=load("parking_stream",ROOT/"addon/skycom_ai_parking_inference/stream_buffer.py")
+vision=load("parking_vision_capture",ROOT/"custom_components/skycom_ai_parking/vision.py")
+
+class CaptureTests(unittest.TestCase):
+    def item(self,at,i,quality=0):
+        return cap.Frame(at,bytes([i])*4,str(i),quality)
+    def test_ring_time_and_memory_bound(self):
+        b=cap.Buffer(seconds=30,max_bytes=12,max_frames=3)
+        for i in range(10):b.append(self.item(i,i))
+        self.assertEqual([x.at for x in b.frames],[7,8,9])
+        self.assertLessEqual(b.bytes,12)
+        b.append(self.item(40,11))
+        self.assertEqual([x.at for x in b.frames],[40])
+        b.clear();self.assertEqual(b.bytes,0)
+    def test_distinct_and_window(self):
+        f=[self.item(i,i,i/20) for i in range(20)]
+        chosen=cap.candidates(f+[f[10]],3,18,10)
+        self.assertEqual(len(chosen),10)
+        self.assertEqual(len({x.digest for x in chosen}),10)
+        self.assertTrue(all(3<=x.at<=18 for x in chosen))
+        self.assertTrue(any(x.at<7 for x in chosen))
+        self.assertEqual(cap.candidates(f,0,20,0),[])
+    def test_crop_and_privacy(self):
+        src=Image.new("RGB",(640,360),"white")
+        ImageDraw.Draw(src).rectangle((220,150,420,210),fill="black")
+        b=BytesIO();src.save(b,format="JPEG")
+        v=vision.Vision("/tmp")
+        masked=v.prepare(b.getvalue(),[[0,0],[1,0],[1,1],[0,1]],[[[0,0],[.1,0],[.1,.1],[0,.1]]],False)
+        self.assertEqual(masked.size,src.size)
+        self.assertEqual(masked.getpixel((5,5)),(0,0,0))
+        item=cap.frame(1,v.jpeg(masked))
+        detail={"bbox":[220,150,420,210],"confidence":.97}
+        cropped=Image.open(BytesIO(cap.cloud_crop(item,detail)))
+        self.assertLess(cropped.width,src.width)
+        self.assertGreater(cap.plate_quality(item,detail),0)
+    def test_stream_temporal_sampling(self):
+        import time
+        s=stream.Stream("parking","rtsp://example.invalid/test",2)
+        now=time.time()
+        for i in range(20):s.append(now-20+i,b"jpeg")
+        data=s.between(now-30,now,5)
+        self.assertEqual(len(data),5)
+        self.assertEqual(data[0][0],now-20)
+        self.assertEqual(data[-1][0],now-1)
+        self.assertEqual(s.between(now-30,now,1)[0][0],now-1)

@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.2.1.
+Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.3.0.
 
 ## Inštalácia na HA OS
 
@@ -21,3 +21,7 @@ Na jednej reálnej inštalácii bola hlásená úspešná lokálna detekcia vozi
 ## Ukážkový dashboard
 
 [Anonymizovaný dashboard s tromi pohľadmi](examples/README.md) obsahuje živú kameru, históriu a diagnostiku. Návod na import je v priečinku `examples/`.
+
+## Zachytávanie príchodu
+
+[Konfigurácia OCR zóny, RTSP a časovania](docs/ARRIVAL_CAPTURE.md) a [ukážková notifikačná automatizácia](examples/arrival-notification.yaml).

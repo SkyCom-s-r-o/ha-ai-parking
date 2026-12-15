@@ -39,6 +39,69 @@ async def main():
     worker.hub.vision=SimpleNamespace()
     assert status.extra_state_attributes["inference"]=="local"
     assert ParkingSensor(worker,"plate","License plate").extra_state_attributes is None
-    print("HA config flow, runtime imports and status diagnostics OK")
+    await check_arrival_pipeline()
+    print("HA config flow, runtime imports, status diagnostics and arrival pipeline OK")
+
+async def check_arrival_pipeline():
+    import tempfile
+    import time
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+    from custom_components.skycom_ai_parking.arrival import ArrivalMixin
+    from custom_components.skycom_ai_parking.capture import frame
+    from custom_components.skycom_ai_parking.core import Store
+    from custom_components.skycom_ai_parking.photo_view import ArrivalPhotoView
+    from homeassistant.components.http import KEY_HASS, KEY_HASS_USER
+    from aiohttp import web
+
+    class FakeWorker(ArrivalMixin):
+        def notify(self): pass
+
+    class FakeRequest(dict):
+        pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store=Store(Path(tmp)/"test.sqlite")
+        now=time.time()
+        sid=store.transition("a",now-3,"arrival")
+        store.identify(sid,{"confirmed_at":now})
+        events=[]
+        async def run(fn,*args):
+            return await asyncio.to_thread(fn,*args)
+        worker=FakeWorker()
+        worker.id="a";worker.enabled=True;worker.stopping=False;worker.capture_epoch=1
+        worker.publish_lock=asyncio.Lock()
+        worker.hub=SimpleNamespace(store=store,run=run,cfg={"mode":"local","photos":False},
+             hass=SimpleNamespace(bus=SimpleNamespace(async_fire=lambda name,data:events.append((name,data)))))
+        ctx={"sid":sid,"confirmed":now,"capture_at":now,"ready":False,"sent_plate":None,"busy":True,"epoch":1}
+        worker.arrival_context=ctx
+        def image(i):
+            im=Image.new("RGB",(128,64),"white")
+            ImageDraw.Draw(im).rectangle((10+i,10,90,35),fill="black")
+            b=BytesIO();im.save(b,format="JPEG")
+            return b.getvalue()
+        a,b=frame(now-4,image(1)),frame(now-1,image(5))
+        await worker.publish_ready(ctx)
+        await worker.publish_ready(ctx)
+        assert len(events)==1 and events[0][1]["plate"] is None
+        await worker.resolve_batch(sid,[a,b],[(a,("XX123XX",.99)),(b,("XX123XX",.97))],
+                                   {},"arrival",None,1)
+        assert store.current("a")["plate"]=="XX123XX"
+        assert store.current("a")["identified_at"] is not None
+        assert len(events)==2 and events[1][0]=="skycom_ai_parking_plate_identified"
+        assert events[0][1]["notification_tag"]==events[1][1]["notification_tag"]
+        assert events[1][1]["photo_url"] is None
+        assert store.totals("2026-12-15")["month"]==0
+        worker.capture_epoch=2
+        assert not await worker.apply_identification(sid,"XX456XX",.99,"local",a,1)
+        req=FakeRequest({KEY_HASS_USER:SimpleNamespace(is_admin=False)})
+        try:
+            await ArrivalPhotoView().get(req,sid)
+            raise AssertionError("Unauthorized request allowed")
+        except web.HTTPForbidden:
+            pass
+        store.close()
 
 asyncio.run(main())

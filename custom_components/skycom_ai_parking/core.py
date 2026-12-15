@@ -126,6 +126,7 @@ class Store:
             if row["plate"] and values.get("plate") and row["plate"]!=normalize(values["plate"]):
                 return False
             values=dict(values)
+            if row["plate"] and values.get("source")=="cloud":values["source"]="local+cloud" if row["source"]=="local" else row["source"]
             if row["identified_at"]: values.pop("identified_at",None)
             self.identify(sid,values)
             return True

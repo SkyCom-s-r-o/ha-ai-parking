@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimental local-first parking monitoring for Home Assistant, v0.2.1. [Slovensky](README.sk.md).
+Experimental local-first parking monitoring for Home Assistant, v0.3.0. [Slovensky](README.sk.md).
 
 ## Installation on HA OS
 
@@ -25,3 +25,7 @@ Initial real-camera detection of a vehicle and an empty space was reported on on
 ## Example dashboard
 
 See the [anonymized three-view Home Assistant dashboard](examples/README.md) (SK) for live view, history and diagnostics.
+
+## Arrival capture
+
+See [arrival capture and RTSP configuration](docs/ARRIVAL_CAPTURE.md) and the [notification example](examples/arrival-notification.yaml).

@@ -99,3 +99,25 @@ class ParkingTests(unittest.TestCase):
         self.assertIsNone(self.store.reserve(a,"a","2026-12-14","retry",100,500,500,"test"))
         self.assertTrue(self.store.reserve(a,"a","2026-12-14","departure",100,500,500,"test"))
         self.assertIsNone(self.store.reserve(a,"a","2026-12-14","departure",100,500,500,"test"))
+
+    def test_async_evidence_cannot_cross_sessions(self):
+        old=self.arrival()["id"]
+        self.store.transition("a",120,"departure")
+        sid=self.store.transition("a",130,"arrival")
+        self.assertFalse(self.store.identify_current("a",old,{"plate":"XX123XX","identified_at":140}))
+        self.assertIsNone(self.store.current("a")["plate"])
+        self.assertTrue(self.store.identify_current("a",sid,{"plate":"XX456XX","identified_at":141}))
+        self.assertFalse(self.store.identify_current("a",sid,{"plate":"XX123XX","identified_at":142}))
+        self.assertEqual(self.store.current("a")["identified_at"],141)
+
+    def test_timing_migration_preserves_existing_session(self):
+        sid=self.arrival()["id"]
+        with self.store.lock,self.store.db:
+            for name in ("confirmed_at","identified_at","arrival_photo_at"):
+                self.store.db.execute("ALTER TABLE sessions DROP COLUMN "+name)
+            self.store.db.execute("PRAGMA user_version=1")
+        self.store.close()
+        self.store=core.Store(self.path)
+        self.assertEqual(self.store.current("a")["id"],sid)
+        self.assertIsNone(self.store.current("a")["confirmed_at"])
+        self.assertEqual(self.store.rows("PRAGMA user_version")[0]["user_version"],2)

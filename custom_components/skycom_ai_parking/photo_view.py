@@ -2,7 +2,7 @@
 from pathlib import Path
 from uuid import UUID
 from aiohttp import web
-from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http import HomeAssistantView, KEY_HASS, KEY_HASS_USER
 from .const import DOMAIN
 
 class ArrivalPhotoView(HomeAssistantView):
@@ -11,13 +11,13 @@ class ArrivalPhotoView(HomeAssistantView):
     requires_auth=True
 
     async def get(self, request, session_id):
-        user=request.get("hass_user")
+        user=request.get(KEY_HASS_USER)
         if not user or not user.is_admin:raise web.HTTPForbidden()
         try:
             if str(UUID(session_id))!=session_id:raise ValueError()
         except ValueError:
             raise web.HTTPNotFound()
-        hub=request.app["hass"].data.get(DOMAIN)
+        hub=request.app[KEY_HASS].data.get(DOMAIN)
         if not hub:raise web.HTTPNotFound()
         rows=await hub.run(hub.store.rows,"SELECT arrival_photo FROM sessions WHERE id=?",(session_id,))
         if not rows or not rows[0]["arrival_photo"]:raise web.HTTPNotFound()
