@@ -94,3 +94,23 @@ def cloud_crop(item, detail):
         image.thumbnail((1600,1200))
         out=BytesIO();image.save(out,format="JPEG",quality=92)
         return out.getvalue()
+
+
+def role_crop(item, detail, role):
+    """Only send a valid detected object, never the full frame as a fallback."""
+    from PIL import Image
+    if detail.get("ambiguous") or not detail.get("bbox"):return None
+    with Image.open(BytesIO(item.jpeg)) as image:
+        box=detail["bbox"]
+        if len(box)!=4:return None
+        x1,y1,x2,y2=box
+        if not (0<=x1<x2<=image.width and 0<=y1<y2<=image.height):return None
+        # Tight plate crop removes overlays and background. A small margin retains
+        # characters near a detection edge. No generative enhancement/upscaling.
+        padding=.10 if role=="plate" else .05
+        dx,dy=(x2-x1)*padding,(y2-y1)*padding
+        image=image.crop((max(0,int(x1-dx)),max(0,int(y1-dy)),min(image.width,int(x2+dx)),min(image.height,int(y2+dy))))
+        if role=="plate" and (image.width<12 or image.height<5):return None
+        image.thumbnail((1600,1200) if role=="vehicle" else (1024,512))
+        out=BytesIO();image.save(out,format="JPEG",quality=95)
+        return out.getvalue()

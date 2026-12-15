@@ -80,6 +80,9 @@ def role_config(cfg,role,alternate=False):
         if not token:return None
     elif provider=="ollama_cloud":
         url="https://ollama.com/api/chat";token=cfg.get("ollama_cloud_key")
+        if model=="gemma4:cloud":model="gemma4:31b"
+        elif model.endswith("-cloud"):model=model[:-6]
+        elif model.endswith(":cloud"):model=model[:-6]
         if not token:return None
     elif provider=="ollama_local":
         if "cloud" in model.lower() or "remote" in model.lower():return None

@@ -105,6 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if self.path == "/vehicle":
                     return self.reply(200, {"present": vision.vehicle(image(data))})
+                if self.path == "/vehicle_details":
+                    return self.reply(200, vision.vehicle_details(image(data)))
                 if self.path == "/debug":
                     return self.reply(200, {"detections": vision.vehicle(image(data), debug=True)})
                 if self.path == "/plate":

@@ -27,7 +27,7 @@ class Vision:
 
     threshold=.45
 
-    def vehicle(self, image, debug=False):
+    def vehicle(self, image, debug=False, details=False):
         import numpy as np
         try:
             import onnxruntime as ort
@@ -65,7 +65,25 @@ class Vision:
             order=np.argsort(-scores*(vehicle&inside))[:5]
             return [{"class":int(classes[i]),"score":round(float(scores[i]),3),"area":round(float(area[i]),3)} for i in order]
         valid=vehicle&(scores>=self.threshold)&inside&(area>=.025)
-        return bool(np.any(valid))
+        if not details:return bool(np.any(valid))
+        # Non-max suppression removes duplicate YOLO boxes, but do not choose
+        # arbitrarily between two distinct vehicles in the same masked ROI.
+        boxes=[]
+        for i in np.argsort(-scores):
+            if not valid[i]:continue
+            cx,cy=centers[i];bw,bh=wh[i]
+            box=[max(0,int(cx-bw/2)),max(0,int(cy-bh/2)),min(w,int(cx+bw/2)),min(h,int(cy+bh/2))]
+            if box[2]<=box[0] or box[3]<=box[1]:continue
+            def iou(a,b):
+                inter=max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+                return inter/max(1,(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-inter)
+            if any(iou(box,b)>.45 for b in boxes):continue
+            boxes.append(box)
+            if len(boxes)>1:break
+        return {"present":bool(boxes),"bbox":boxes[0] if len(boxes)==1 else None,"ambiguous":len(boxes)>1}
+
+    def vehicle_details(self,image):
+        return self.vehicle(image,details=True)
 
     def read_plate_details(self,image):
         import numpy as np
@@ -157,6 +175,14 @@ class RemoteVision(Vision):
         value=self._post("/vehicle",image).get("present")
         if type(value) is not bool: raise RuntimeError("Invalid inference response")
         return value
+
+    def vehicle_details(self,image):
+        body=self._post("/vehicle_details",image)
+        box=body.get("bbox")
+        if not isinstance(box,list) or len(box)!=4 or not all(type(v) is int for v in box):
+            box=None
+        if box and not (0<=box[0]<box[2]<=image.width and 0<=box[1]<box[3]<=image.height):box=None
+        return {"present":body.get("present") is True,"bbox":box,"ambiguous":body.get("ambiguous") is True}
 
     def read_plate_details(self, image):
         import math

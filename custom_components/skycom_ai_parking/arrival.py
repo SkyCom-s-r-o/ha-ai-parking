@@ -6,10 +6,15 @@ from .capture import candidates, frame as evidence_frame, plate_quality, cloud_c
 from .core import consensus, normalize
 from .vision import RemoteVision
 from .cloud import recognize
+from .ai_config import profile
+from .split_ai import resolve_split
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 class ArrivalMixin:
+    def ai_config(self):
+        return profile(self.hub.cfg,getattr(self,"cfg",{}).get("ai_override"))
+
     def arrival_busy(self):
         return bool(self.arrival_context and self.arrival_context["busy"])
 
@@ -125,7 +130,7 @@ class ArrivalMixin:
     async def read_batch(self,sid,batch,readings,seen,details,epoch):
         from PIL import Image
         hub=self.hub
-        if hub.cfg["mode"]=="cloud":return
+        if self.ai_config()["mode"]=="cloud" and self.ai_config().get("ai_strategy")!="split":return
         for f in batch:
             if not await self.active(sid,epoch) or len(seen)>=10:return
             if f.digest in seen or any(abs(f.at-old.at)<.25 for old,_ in readings):continue
@@ -148,6 +153,7 @@ class ArrivalMixin:
 
     async def resolve_batch(self,sid,batch,readings,details,reason,expected,epoch):
         hub=self.hub
+        cfg=self.ai_config()
         if not await self.active(sid,epoch):return
         plate,conf=consensus([v for _,v in readings])
         if expected and plate and expected!=plate: return
@@ -161,8 +167,11 @@ class ArrivalMixin:
         if len(strong)>1:return
         row=await self.session_row(sid)
         if not row:return
+        if cfg.get("ai_strategy")=="split":
+            await resolve_split(self,sid,batch,readings,details,reason,epoch,cfg)
+            return
         known=await hub.run(hub.store.rows,"SELECT plate FROM vehicles WHERE plate=?",(row["plate"],)) if row["plate"] else []
-        if hub.cfg["mode"]=="local" or not (reason=="manual" or hub.cfg["mode"]=="cloud" or not row["plate"] or (hub.cfg["mode"]=="enhanced" and not known)):return
+        if cfg["mode"]=="local" or not (reason=="manual" or cfg["mode"]=="cloud" or not row["plate"] or (cfg["mode"]=="enhanced" and not known)):return
         # Prefer actual OCR evidence over generic image quality. Never upsample an
         # uncertain string into a confirmed registration. Cloud uses masked OCR ROI.
         pool=[f for f in candidates(batch,min((f.at for f in batch),default=0),time.time(),10)
@@ -173,10 +182,10 @@ class ArrivalMixin:
         if not ranked:return
         async def call(f,why):
             # In enhanced mode keep vehicle context; otherwise prioritize plate crop.
-            jpeg=await hub.run(cloud_crop,f,{} if hub.cfg["mode"]=="enhanced" else details.get(f.digest,{}))
+            jpeg=await hub.run(cloud_crop,f,{} if cfg["mode"]=="enhanced" else details.get(f.digest,{}))
             async with hub.ai_lock:
-                if not await self.active(sid,epoch) or hub.cfg["mode"]=="local":return None
-                return await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,dict(hub.cfg),sid,self.id,dt_util.now().date().isoformat(),why,jpeg)
+                if not await self.active(sid,epoch) or cfg["mode"]=="local":return None
+                return await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,cfg,sid,self.id,dt_util.now().date().isoformat(),why,jpeg)
         first=await call(ranked[0],reason)
         if not first or not await self.active(sid,epoch):return
         candidate=normalize(first.pop("plate",None))

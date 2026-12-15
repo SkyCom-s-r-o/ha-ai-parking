@@ -136,7 +136,9 @@ class Worker(ArrivalMixin):
                 "last_event":self.last_event,"ocr_roi":self.cfg.get("ocr_roi"),
                 "capture_stream":self.cfg.get("capture_stream",""),"capture_source":self.capture_source,
                 "capture_error":self.capture_error,"last_frame_at":self.last_frame_at,
-                "buffer_frames":len(self.evidence.frames),"buffer_bytes":self.evidence.bytes}
+                "buffer_frames":len(self.evidence.frames),"buffer_bytes":self.evidence.bytes,
+                "ai_override":self.cfg.get("ai_override"),"effective_mode":self.ai_config()["mode"],
+                "effective_strategy":self.ai_config().get("ai_strategy","legacy")}
 
     async def loop(self):
         while not self.stopping:
@@ -240,7 +242,7 @@ class Worker(ArrivalMixin):
                 self.frames.append(parked)
                 # Arrival OCR is decoupled from occupancy confirmation. Periodic LOCAL
                 # OCR remains available for late identification/replacement, never GPT.
-                if self.current and not self.arrival_busy() and hub.cfg["mode"]!="cloud" and (now-self.last_ocr>=10 or (self.machine.pending and self.machine.pending[0]=="replacement")):
+                if self.current and not self.arrival_busy() and (self.ai_config()["mode"]!="cloud" or self.ai_config().get("ai_strategy")=="split") and (now-self.last_ocr>=10 or (self.machine.pending and self.machine.pending[0]=="replacement")):
                     try:
                         reading=await hub.run(hub.vision.read_plate,image)
                         if all(f.digest!=parked.digest for f,_ in self.plate_samples):

@@ -6,11 +6,11 @@ from urllib.parse import urlsplit
 PROVIDERS=("off","openai","ollama_cloud","ollama_local")
 PROFILE_DEFAULTS={
     "mode":"local","ai_strategy":"legacy",
-    "vehicle_provider":"ollama_cloud","vehicle_model":"gemma4:cloud",
+    "vehicle_provider":"ollama_cloud","vehicle_model":"gemma4:31b",
     "vehicle_input_price":.14,"vehicle_output_price":.40,
-    "plate_provider":"ollama_cloud","plate_model":"gemma4:cloud",
+    "plate_provider":"ollama_cloud","plate_model":"gemma4:31b",
     "plate_input_price":.14,"plate_output_price":.40,
-    "fallback_provider":"off","fallback_model":"gemma4:cloud",
+    "fallback_provider":"off","fallback_model":"gemma4:31b",
     "fallback_input_price":.14,"fallback_output_price":.40,
 }
 CONNECTION_DEFAULTS={"ollama_url":"http://localhost:11434","ollama_context":16384}
