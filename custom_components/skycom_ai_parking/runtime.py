@@ -360,6 +360,11 @@ class Worker(ArrivalMixin):
         return {"visits_today":row["visits"],"last_departure":recent[0]["departure"] if recent else None,"last_vehicle":recent[0]["plate"] if recent else None,"last_duration":round((recent[0]["departure"]-recent[0]["arrival"])/60,1) if recent else None,"api_calls_today":usage["calls"],"monthly_cost":usage["cost"]/1e6}
 
     async def manual(self):
+        async with self.sample_lock:
+            if self.hub.maintenance_pause:return
+            await self.manual_locked()
+
+    async def manual_locked(self):
         if self.hub.maintenance_pause or not (self.enabled and self.available and self.current): return
         sid=self.current["id"]
         batch=candidates(list(self.frames),self.current["arrival"],time.time(),5)

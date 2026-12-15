@@ -41,6 +41,7 @@ async def main():
     assert ParkingSensor(worker,"plate","License plate").extra_state_attributes is None
     await check_arrival_pipeline()
     await check_split_pipeline()
+    await check_lifecycle()
     print("HA config flow, runtime imports, status diagnostics and arrival pipeline OK")
 
 async def check_arrival_pipeline():
@@ -165,5 +166,48 @@ async def check_split_pipeline():
             await w.resolve_batch(sid,[a,b],[(a,(None,None)),(b,(None,None))],{},"arrival",None,1)
             assert sent==["vehicle"] and store.current("d")["plate"] is None
         store.close()
+
+async def check_lifecycle():
+    from types import SimpleNamespace
+    from custom_components.skycom_ai_parking.lifecycle import Lifecycle
+    from custom_components.skycom_ai_parking.const import VERSION
+    from custom_components.skycom_ai_parking.lifecycle_plan import PROTOCOL
+    slug="local_skycom_ai_parking_inference"
+    class Journal:
+        def __init__(self):self.saved=[]
+        async def async_save(self,d):self.saved.append(dict(d))
+    class FakeLifecycle(Lifecycle):
+        def __init__(self):
+            self.hub=SimpleNamespace(maintenance_pause=False,cfg={},quiesce=AsyncMock(),resume_monitoring=lambda: setattr(self.hub,"maintenance_pause",False))
+            self.data={"phase":"idle","history":[],"auto":False,"integration_id":"","addon_id":"","target":"0.6.0"}
+            self.lock=asyncio.Lock();self.storage=Journal();self.task=None
+            self.calls=[];self.fail_backup=False;self.fail_addon=False
+            self.items={"integration":[{"id":"update.integration","installed":VERSION,"latest":"v0.6.0","available":True,"progress":False,"install":True,"auto_update":False,"specific":True,"state":"on"}],
+                        "addon":[{"id":"update.addon","installed":VERSION,"latest":"0.6.0","available":True,"progress":False,"install":True,"auto_update":False,"specific":False,"state":"on","slug":slug}]}
+        def candidates(self):return self.items
+        async def service(self,domain,name,data,context=None,response=False):
+            self.calls.append((domain,name,data))
+            if name=="backup_full":return {} if self.fail_backup else {"backup":"test-backup"}
+            if name=="install":
+                if self.fail_addon and data["entity_id"]=="update.addon":raise RuntimeError("test")
+                for group in self.items.values():
+                    for item in group:
+                        if item["id"]==data["entity_id"]:item["installed"]="0.6.0";item["state"]="off"
+        async def health(self):return {"ok":True,"protocol":PROTOCOL,"version":self.items["addon"][0]["installed"],"slug":slug}
+        async def wait_install(self,entity,target):pass
+        async def wait_health(self,target=None):assert (await self.health())["version"]==target
+    for fail_backup,fail_addon,expected in [(False,False,"restart_required"),(True,False,"failed"),(False,True,"failed")]:
+        l=FakeLifecycle();l.fail_backup=fail_backup;l.fail_addon=fail_addon;l.hub.maintenance_pause=True
+        await l.execute(l.items["integration"][0],l.items["addon"][0],{"target":"0.6.0","integration":True,"addon":True},None)
+        assert l.data["phase"]==expected,l.data
+        assert l.hub.maintenance_pause
+        assert l.calls[0][:2]==("hassio","backup_full")
+        if fail_backup:assert len(l.calls)==1
+        elif fail_addon:assert len(l.calls)==2
+        else:
+            assert l.data["backup"]=="test-backup"
+            assert l.calls[1]==("update","install",{"entity_id":"update.addon"})
+            assert l.calls[2]==("update","install",{"entity_id":"update.integration","version":"v0.6.0"})
+        assert l.storage.saved
 
 asyncio.run(main())

@@ -5,12 +5,11 @@ Only verified AI Parking update entities may be used. No Supervisor token access
 """
 import asyncio
 import time
-from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.components.update import UpdateEntityFeature
 from .const import VERSION
-from .lifecycle_plan import addon_slug,integration_match,plan,version,PROTOCOL
+from .lifecycle_plan import addon_slug,integration_match,managed_url,plan,version,PROTOCOL
 
 ACTIVE={"backup","addon_install","health","integration_install","restart_app","preparing"}
 BLOCKING=ACTIVE|{"restart_required","restarting","failed","interrupted"}
@@ -77,7 +76,7 @@ class Lifecycle:
         if not self.hass.services.has_service("hassio","backup_full"):p={"ok":False,"reason":"backup_unavailable"}
         if a and a["auto_update"]:p={"ok":False,"reason":"native_auto_update"}
         # Never update an unrelated Supervisor app when using an external inference URL.
-        if self.hub.cfg.get("inference_url"):p={"ok":False,"reason":"external_inference"}
+        if not managed_url(self.hub.cfg.get("inference_url"),a["slug"] if a else None):p={"ok":False,"reason":"external_inference"}
         return c,i,a,p
 
     async def status(self,check_health=False):
@@ -141,14 +140,18 @@ class Lifecycle:
             await self.hub.quiesce()
             await self.mark("backup")
             backup=await self.service("hassio","backup_full",{"name":"AI Parking before "+p["target"]},context,True)
-            if not isinstance(backup,dict) or not backup.get("slug"):raise RuntimeError("backup_not_confirmed")
-            await self.mark("backup","backup_done",backup=backup["slug"])
+            backup_id=(backup.get("backup") or backup.get("slug")) if isinstance(backup,dict) else None
+            if not isinstance(backup_id,str) or not backup_id:raise RuntimeError("backup_not_confirmed")
+            await self.mark("backup","backup_done",backup=backup_id)
             for role,item in (("addon",a),("integration",i)):
+                if role=="integration":
+                    h=await self.health()
+                    if not h.get("ok") or h.get("protocol")!=PROTOCOL or version(h.get("version"))!=version(p["target"]) or h.get("slug")!=a["slug"]:raise RuntimeError("inference_identity_unverified")
                 if not p[role]:continue
                 await self.mark(role+"_install")
                 # Revalidate target immediately before each install; never select another app.
                 fresh=next((x for x in self.candidates()[role] if x["id"]==item["id"]),None)
-                if not fresh or not fresh["available"] or fresh["progress"] or version(fresh["latest"])!=version(p["target"]):raise RuntimeError("target_changed")
+                if not fresh or not fresh["available"] or fresh["progress"] or fresh["auto_update"] or version(fresh["latest"])!=version(p["target"]):raise RuntimeError("target_changed")
                 if version(fresh["installed"])!=version(p["target"]):
                     if fresh["state"]!="on" or not fresh["install"]:raise RuntimeError("target_unavailable")
                     data={"entity_id":item["id"]}
@@ -177,6 +180,7 @@ class Lifecycle:
     async def restart(self,context=None):
         async with self.lock:
             if self.data["phase"]!="restart_required":raise ValueError("No staged update awaiting restart")
+            if not self.hass.services.has_service("homeassistant","restart"):raise ValueError("Restart service unavailable")
             await self.mark("restarting")
             try:
                 # The caller schedules this after returning the WS acknowledgement.
@@ -193,7 +197,7 @@ class Lifecycle:
             h=await self.health()
             if not h.get("ok") or h.get("protocol")!=PROTOCOL or version(h.get("version"))!=version(target) or h.get("slug")!=self.data.get("addon_slug"):return False
             c=self.candidates()
-            if any(not any(x["id"]==self.data.get(role+"_selected") and version(x["installed"])==version(target) and not x["progress"] for x in c[role]) for role in ("integration","addon")):return False
+            if any(not any(x["id"]==self.data.get(role+"_selected") and x["available"] and version(x["installed"])==version(target) and not x["progress"] for x in c[role]) for role in ("integration","addon")):return False
             await self.mark("completed")
             self.hub.resume_monitoring();return True
 
@@ -209,9 +213,10 @@ class Lifecycle:
 
     async def restart_app(self,context=None):
         async with self.lock:
-            if self.data["phase"] in BLOCKING or self.hub.cfg.get("inference_url"):raise ValueError("Recovery or external inference: use native app settings")
+            if self.data["phase"] in BLOCKING:raise ValueError("Recovery required: use native app settings")
             a=self.select(self.candidates(),"addon")
             if not a or a["progress"] or not a["available"]:raise ValueError("Select the correct inference app")
+            if not managed_url(self.hub.cfg.get("inference_url"),a["slug"]):raise ValueError("External inference: use native app settings")
             h=await self.health()
             if h.get("ok") and h.get("slug")!=a["slug"]:raise ValueError("Inference identity mismatch")
             # Slug is derived from the registry, never supplied by the UI.
@@ -238,4 +243,4 @@ class Lifecycle:
                 if self.data["phase"] in ("restarting","restart_required","interrupted"):await self.verify()
                 elif self.data["auto"] and self.data["phase"] not in BLOCKING:await self.begin(automatic=True)
             except Exception:pass
-            await asyncio.sleep(900)
+            await asyncio.sleep(60 if self.data["phase"] in ("restarting","restart_required","interrupted") else 900)
