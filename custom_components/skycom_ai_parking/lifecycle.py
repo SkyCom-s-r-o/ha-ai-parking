@@ -130,7 +130,7 @@ class Lifecycle:
             h=await self.health()
             if not h.get("ok") or h.get("protocol")!=PROTOCOL or version(h.get("version"))!=version(a["installed"]) or h.get("slug")!=a["slug"]:
                 raise ValueError("inference_identity_unverified")
-            if automatic and (not self.data["auto"] or any(w.current or not w.available or w.machine.state!="empty" for w in self.hub.spaces.values() if w.enabled)):return False
+            if automatic and (not self.data["auto"] or not self.hub.spaces or any(w.current or not w.available or w.machine.state!="empty" for w in self.hub.spaces.values() if w.enabled)):return False
             await self.mark("preparing",None,target=p["target"],backup=None,source="auto" if automatic else "manual",integration_selected=i["id"],addon_selected=a["id"],addon_slug=a["slug"])
             self.hub.maintenance_pause=True
             self.task=self.hass.async_create_background_task(self.execute(i,a,p,context),"AI Parking coordinated update")
@@ -160,6 +160,10 @@ class Lifecycle:
                     await self.wait_health(p["target"])
                     h=await self.health()
                     if h.get("slug")!=a["slug"]:raise RuntimeError("inference_identity_unverified")
+            # Always check the chosen inference instance before staging integration,
+            # even if it already had the target version.
+            h=await self.health()
+            if not h.get("ok") or h.get("protocol")!=PROTOCOL or version(h.get("version"))!=version(p["target"]) or h.get("slug")!=a["slug"]:raise RuntimeError("inference_identity_unverified")
             if p["integration"]:
                 await self.mark("restart_required")
             else:
@@ -208,6 +212,8 @@ class Lifecycle:
             if self.data["phase"] in BLOCKING or self.hub.cfg.get("inference_url"):raise ValueError("Recovery or external inference: use native app settings")
             a=self.select(self.candidates(),"addon")
             if not a or a["progress"] or not a["available"]:raise ValueError("Select the correct inference app")
+            h=await self.health()
+            if h.get("ok") and h.get("slug")!=a["slug"]:raise ValueError("Inference identity mismatch")
             # Slug is derived from the registry, never supplied by the UI.
             await self.mark("restart_app",target=a["installed"],addon_slug=a["slug"])
             self.hub.maintenance_pause=True
@@ -226,6 +232,7 @@ class Lifecycle:
         except Exception as exc:await self.mark("failed",type(exc).__name__)
 
     async def loop(self):
+        await asyncio.sleep(30)
         while not self.stopping:
             try:
                 if self.data["phase"] in ("restarting","restart_required","interrupted"):await self.verify()
