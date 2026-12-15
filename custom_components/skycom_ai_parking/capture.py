@@ -48,6 +48,7 @@ class Buffer:
 
 def candidates(frames, start, end, limit=10):
     """Deduplicate, reserve temporal coverage, then use quality to fill the budget."""
+    if limit<=0:return []
     unique={}
     for f in frames:
         if start<=f.at<=end and f.digest not in unique:

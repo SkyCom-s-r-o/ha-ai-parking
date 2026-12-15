@@ -1,0 +1,186 @@
+"""Session-bound local evidence, bounded arrival notifications and optional cloud fallback."""
+import asyncio
+import time
+from io import BytesIO
+from .capture import candidates, frame as evidence_frame
+from .core import consensus, normalize
+from .vision import RemoteVision
+from .cloud import recognize
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
+
+class ArrivalMixin:
+    def arrival_busy(self):
+        return bool(self.arrival_context and self.arrival_context["busy"])
+
+    def arrival_payload(self,row,ctx):
+        return {"space_id":self.id,"session_id":ctx["sid"],
+                "notification_tag":"skycom-parking-"+ctx["sid"],"plate":row.get("plate"),
+                "source":row.get("source"),"arrival_at":row["arrival"],
+                "confirmed_at":row.get("confirmed_at"),"identified_at":row.get("identified_at"),
+                "capture_at":ctx["capture_at"],"photo_at":row.get("arrival_photo_at"),
+                "photo_url":("/api/skycom_ai_parking/session/"+ctx["sid"]+"/arrival") if row.get("arrival_photo") else None,
+                "emitted_at":time.time()}
+
+    async def session_row(self,sid):
+        rows=await self.hub.run(self.hub.store.rows,"SELECT * FROM sessions WHERE id=? AND space=?",(sid,self.id))
+        return rows[0] if rows else None
+
+    async def active(self,sid):
+        if not self.enabled or self.stopping: return False
+        row=await self.hub.run(self.hub.store.current,self.id)
+        return bool(row and row["id"]==sid)
+
+    async def publish_ready(self,ctx):
+        async with self.publish_lock:
+            if self.arrival_context is not ctx or ctx["ready"] or self.stopping or not self.enabled:return
+            row=await self.session_row(ctx["sid"])
+            if not row:return
+            ctx["ready"]=True;ctx["sent_plate"]=row.get("plate")
+            self.hub.hass.bus.async_fire("skycom_ai_parking_arrival_ready",self.arrival_payload(row,ctx))
+
+    async def publish_plate(self,sid):
+        async with self.publish_lock:
+            ctx=self.arrival_context
+            if not ctx or ctx["sid"]!=sid or not ctx["ready"] or not await self.active(sid):return
+            row=await self.session_row(sid)
+            if not row or not row["plate"] or row["plate"]==ctx["sent_plate"]:return
+            ctx["sent_plate"]=row["plate"]
+            self.hub.hass.bus.async_fire("skycom_ai_parking_plate_identified",self.arrival_payload(row,ctx))
+
+    async def ready_deadline(self,ctx):
+        await asyncio.sleep(max(0,ctx["confirmed"]+15-time.time()))
+        await self.publish_ready(ctx)
+
+    async def apply_identification(self,sid,plate,confidence,source,best):
+        hub=self.hub
+        if not await self.active(sid):return False
+        row=await self.session_row(sid)
+        if not row or row.get("source")=="manual":return False
+        values={"plate":plate,"confidence":confidence,"source":source,"identified_at":time.time()}
+        known=await hub.run(hub.store.rows,"SELECT * FROM vehicles WHERE plate=?",(plate,))
+        if known:
+            values.update({k:known[0][k] for k in ("make","model","color") if known[0][k]})
+        saved=await hub.run(hub.store.identify_current,self.id,sid,values)
+        if not saved:return False
+        # A proven earlier frame replaces the generic arrival photo; no photo is
+        # written when photo storage is disabled.
+        if hub.cfg["photos"] and best and not row.get("identified_at"):
+            name=await hub.run(hub.write_photo,best.jpeg)
+            attached=await hub.run(hub.store.identify_current,self.id,sid,{"arrival_photo":name,"arrival_photo_at":best.at})
+            if attached and row.get("arrival_photo"):
+                await hub.run(hub.remove_photos,[row["arrival_photo"]])
+            elif not attached:
+                await hub.run(hub.remove_photos,[name])
+        self.current=await hub.run(hub.store.current,self.id)
+        self.notify()
+        await self.publish_plate(sid)
+        return True
+
+    async def collect_stream(self,ctx,end):
+        hub=self.hub
+        stream=self.cfg.get("capture_stream")
+        if not stream or ctx["capture_source"]!="rtsp" or not isinstance(hub.vision,RemoteVision):
+            return []
+        try:
+            data=await hub.run(hub.vision.capture_frames,stream,ctx["lower"],end,24,
+                self.cfg.get("ocr_roi") or self.cfg["roi"],self.cfg.get("masks",[]))
+            return [await hub.run(evidence_frame,t,jpeg) for t,jpeg in data]
+        except Exception:
+            self.capture_error="RTSP history unavailable"
+            return []
+
+    async def arrival_pipeline(self,ctx,initial):
+        sid=ctx["sid"]
+        try:
+            batch=initial+await self.collect_stream(ctx,ctx["capture_at"])
+            first=candidates(batch,ctx["lower"],ctx["confirmed"]+15,6)
+            readings=[]
+            seen=set()
+            await self.read_batch(sid,first,readings,seen)
+            value,confidence=consensus([v for _,v in readings])
+            if not value and await self.active(sid):
+                # Allow post-arrival frames while acquisition continues.
+                await asyncio.sleep(max(0,ctx["confirmed"]+10-time.time()))
+                end=min(time.time(),ctx["confirmed"]+15)
+                batch+=self.evidence.between(ctx["lower"],end)+await self.collect_stream(ctx,end)
+                remaining=candidates([f for f in batch if f.digest not in seen and all(abs(f.at-old.at)>=.25 for old,_ in readings)],ctx["lower"],end,max(0,10-len(seen)))
+                await self.read_batch(sid,remaining,readings,seen)
+            await self.resolve_batch(sid,batch,readings,"arrival",ctx["expected"])
+        except Exception:
+            self.error="Arrival identification unavailable"
+        finally:
+            ctx["busy"]=False
+            await self.publish_ready(ctx)
+            self.notify()
+
+    async def read_batch(self,sid,batch,readings,seen):
+        from PIL import Image
+        hub=self.hub
+        if hub.cfg["mode"]=="cloud":return
+        for f in batch:
+            if not await self.active(sid) or len(seen)>=10:return
+            if f.digest in seen or any(abs(f.at-old.at)<.25 for old,_ in readings):continue
+            seen.add(f.digest)
+            def read():
+                with Image.open(BytesIO(f.jpeg)) as img:
+                    return hub.vision.read_plate(img.convert("RGB"))
+            try:
+                async with hub.vision_lock:
+                    result=await hub.run(read)
+                readings.append((f,result))
+            except Exception:
+                self.error="Local OCR unavailable"
+
+    async def identify_batch(self,sid,batch,reason):
+        readings=[]
+        await self.read_batch(sid,batch,readings,set())
+        await self.resolve_batch(sid,batch,readings,reason,None)
+
+    async def resolve_batch(self,sid,batch,readings,reason,expected):
+        hub=self.hub
+        if not await self.active(sid):return
+        plate,conf=consensus([v for _,v in readings])
+        if expected and plate and expected!=plate: return
+        if plate:
+            matches=[(f,c) for f,(p,c) in readings if normalize(p)==plate and c is not None and c>=.90]
+            best=max(matches,key=lambda fc:(fc[1],fc[0].quality))[0]
+            if not await self.apply_identification(sid,plate,conf,"local",best):return
+        # Conflicting strong local reads must not be resolved by guessing in cloud.
+        strong={normalize(p) for _,(p,c) in readings if c is not None and c>=.90 and normalize(p)}
+        if len(strong)>1:return
+        row=await self.session_row(sid)
+        if not row:return
+        known=await hub.run(hub.store.rows,"SELECT plate FROM vehicles WHERE plate=?",(row["plate"],)) if row["plate"] else []
+        if hub.cfg["mode"]=="local" or not (reason=="manual" or hub.cfg["mode"]=="cloud" or not row["plate"] or (hub.cfg["mode"]=="enhanced" and not known)):return
+        # Prefer actual OCR evidence over generic image quality. Never upsample an
+        # uncertain string into a confirmed registration. Cloud uses masked OCR ROI.
+        scores={f.digest:(c or 0) for f,(_,c) in readings}
+        ranked=sorted(candidates(batch,min((f.at for f in batch),default=0),time.time(),10),
+                      key=lambda f:(scores.get(f.digest,0),f.quality),reverse=True)
+        if not ranked:return
+        async def call(f,why):
+            from PIL import Image
+            def prepare():
+                with Image.open(BytesIO(f.jpeg)) as image:
+                    image.thumbnail((1600,1200))
+                    return hub.vision.jpeg(image)
+            jpeg=await hub.run(prepare)
+            async with hub.ai_lock:
+                if not await self.active(sid) or hub.cfg["mode"]=="local":return None
+                return await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,dict(hub.cfg),sid,self.id,dt_util.now().date().isoformat(),why,jpeg)
+        first=await call(ranked[0],reason)
+        if not first or not await self.active(sid):return
+        candidate=normalize(first.pop("plate",None))
+        first["source"]="local+cloud" if row["plate"] else "cloud"
+        await hub.run(hub.store.identify_current,self.id,sid,first)
+        second_frame=next((f for f in ranked[1:] if abs(f.at-ranked[0].at)>=.25),None)
+        if not row["plate"] and candidate and second_frame and reason=="arrival" and (not strong or candidate in strong):
+            await asyncio.sleep(15)
+            current=await hub.run(hub.store.current,self.id)
+            if current and current["id"]==sid and not current["plate"]:
+                second=await call(second_frame,"retry")
+                if second and normalize(second.get("plate"))==candidate:
+                    await self.apply_identification(sid,candidate,None,"cloud_consensus",ranked[0])
+        self.current=await hub.run(hub.store.current,self.id)
+        self.notify()
