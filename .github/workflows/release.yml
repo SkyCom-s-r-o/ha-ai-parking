@@ -33,6 +33,7 @@ jobs:
           assert v==a and re.fullmatch(r"\d+\.\d+\.\d+",v)
           tag="v"+v
           if os.environ["GITHUB_REF_TYPE"]=="tag":assert os.environ["GITHUB_REF_NAME"]==tag
+          else:assert os.environ["GITHUB_REF_NAME"]=="main"
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:out.write("tag="+tag+"\n")
           PY
       - run: python -m compileall -q custom_components addon

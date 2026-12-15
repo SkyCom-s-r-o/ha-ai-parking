@@ -35,6 +35,7 @@ class Hub:
         self.cfg={**DEFAULTS,**entry.data,**entry.options}
         self.tasks=set()
         self.maintenance_pause=False
+        self.mutation_lock=asyncio.Lock()
         self.lifecycle=Lifecycle(self)
 
     async def run(self,fn,*args):
@@ -68,6 +69,7 @@ class Hub:
 
     async def quiesce(self):
         self.maintenance_pause=True
+        async with self.mutation_lock:pass
         for w in self.spaces.values():
             w.capture_epoch+=1;w.wake.set()
         # Wait until observations finish and all queued recognition jobs drain.
@@ -78,6 +80,7 @@ class Hub:
             w.evidence.clear();w.frames.clear();w.plates.clear();w.plate_samples.clear()
             await self.run(w.machine.observe,None,time.time())
             w.notify()
+        await self.run(self.store.checkpoint)
 
     def resume_monitoring(self):
         self.maintenance_pause=False
@@ -99,8 +102,10 @@ class Hub:
 
     async def cleanup(self):
         while True:
-            paths=await self.run(self.store.purge,time.time(),int(self.cfg["history_days"]),int(self.cfg["photo_days"]))
-            await self.run(self.remove_photos,paths)
+            async with self.mutation_lock:
+                if not self.maintenance_pause:
+                    paths=await self.run(self.store.purge,time.time(),int(self.cfg["history_days"]),int(self.cfg["photo_days"]))
+                    await self.run(self.remove_photos,paths)
             await asyncio.sleep(3600)
 
     def remove_photos(self,paths):

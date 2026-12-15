@@ -30,7 +30,12 @@ async def request(hass,connection,msg):
     hub=hass.data.get(DOMAIN)
     if not hub: connection.send_error(msg["id"],"not_loaded","AI Parking is not loaded");return
     d=msg["data"]; action=msg["action"]; store=hub.store
+    locked=False
     try:
+        if action in ("space_save","space_enable","settings","analyze","correct","delete","vehicle_save","vehicle_delete"):
+            await hub.mutation_lock.acquire()
+            locked=True
+            if hub.maintenance_pause:raise ValueError("Finish maintenance first")
         if action=="system_status":
             result=await hub.lifecycle.status(bool(d.get("health")))
         elif action=="system_config":
@@ -171,6 +176,8 @@ async def request(hass,connection,msg):
         connection.send_result(msg["id"],result)
     except Exception as exc:
         connection.send_error(msg["id"],"request_failed",str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
+    finally:
+        if locked:hub.mutation_lock.release()
 
 from .photo_view import ArrivalPhotoView
 

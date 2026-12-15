@@ -74,7 +74,7 @@ class Lifecycle:
         c=self.candidates();i=self.select(c,"integration");a=self.select(c,"addon")
         p=plan(i,a,VERSION)
         if not self.hass.services.has_service("hassio","backup_full"):p={"ok":False,"reason":"backup_unavailable"}
-        if a and a["auto_update"]:p={"ok":False,"reason":"native_auto_update"}
+        if any(x and x["auto_update"] for x in (a,i)):p={"ok":False,"reason":"native_auto_update"}
         # Never update an unrelated Supervisor app when using an external inference URL.
         if not managed_url(self.hub.cfg.get("inference_url"),a["slug"] if a else None):p={"ok":False,"reason":"external_inference"}
         return c,i,a,p
@@ -82,6 +82,9 @@ class Lifecycle:
     async def status(self,check_health=False):
         c,i,a,p=self.current_plan()
         health=await self.health() if check_health else None
+        if health is not None:
+            health["checked_at"]=time.time()
+            health["compatible"]=bool(health.get("ok") and health.get("protocol")==PROTOCOL and version(health.get("version"))==version(VERSION) and a and health.get("slug")==a["slug"])
         return {"running":VERSION,"phase":self.data["phase"],"detail":self.data.get("detail"),
             "target":self.data.get("target"),"backup":self.data.get("backup"),
             "history":self.data["history"][-20:],"auto":self.data["auto"],"candidates":c,
@@ -124,7 +127,7 @@ class Lifecycle:
             if self.stopping or self.data["phase"] in BLOCKING or (self.task and not self.task.done()):raise ValueError("Update already active or recovery required")
             c,i,a,p=self.current_plan()
             if not p["ok"]:raise ValueError(p["reason"])
-            if expected and p["target"]!=expected:raise ValueError("Update target changed; refresh")
+            if not automatic and expected!=p["target"]:raise ValueError("Update target changed; refresh")
             # Verify the running service is the Supervisor app selected by the user.
             h=await self.health()
             if not h.get("ok") or h.get("protocol")!=PROTOCOL or version(h.get("version"))!=version(a["installed"]) or h.get("slug")!=a["slug"]:

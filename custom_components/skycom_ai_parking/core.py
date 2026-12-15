@@ -198,6 +198,11 @@ class Store:
                         self.db.execute(f"UPDATE sessions SET {col}=NULL WHERE id=?",(r["id"],))
         return paths
 
+    def checkpoint(self):
+        with self.lock:
+            self.db.commit()
+            if self.db.execute('PRAGMA wal_checkpoint(FULL)').fetchone()[0]:raise RuntimeError('SQLite checkpoint busy')
+
     def close(self):
         with self.lock:
             self.db.close()
