@@ -13,6 +13,7 @@ from homeassistant.components import websocket_api, camera
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN,DEFAULTS
 from .core import normalize
+from .ai_config import PROFILE_DEFAULTS,SECRET_KEYS,profile_values,validate_profile,profile,local_url
 
 def polygon(value):
     if not isinstance(value,list) or not 3<=len(value)<=30: raise ValueError("Invalid polygon")
@@ -31,7 +32,7 @@ async def request(hass,connection,msg):
     d=msg["data"]; action=msg["action"]; store=hub.store
     try:
         if action=="status":
-            result={"spaces":[w.status() for w in hub.spaces.values()],"usage":await hub.run(store.totals,dt_util.now().date().isoformat()),"settings":{k:hub.cfg[k] for k in DEFAULTS}}
+            result={"spaces":[w.status() for w in hub.spaces.values()],"usage":await hub.run(store.totals,dt_util.now().date().isoformat()),"settings":{k:hub.cfg[k] for k in DEFAULTS},"credentials":{k:bool(hub.cfg.get(k)) for k in SECRET_KEYS},"ai_usage":await hub.run(store.usage_breakdown,dt_util.now().date().isoformat())}
         elif action=="history":
             result=await hub.run(store.history,d.get("space"),int(d.get("limit",100)),int(d.get("offset",0)),str(d.get("query",""))[:100])
         elif action=="vehicles":
@@ -88,6 +89,13 @@ async def request(hass,connection,msg):
                 raise ValueError("Invalid capture stream name")
             if not cfg["name"] or not cfg["camera"].startswith("camera.") or not hass.states.get(cfg["camera"]):raise ValueError("Invalid name or camera")
             if cfg["trigger"] and not cfg["trigger"].startswith("binary_sensor."):raise ValueError("Invalid trigger")
+            previous=hub.spaces.get(cfg["id"])
+            if previous:cfg["enabled"]=previous.enabled
+            override=d.get("ai_override",previous.cfg.get("ai_override") if previous else None)
+            if override is not None:
+                if not isinstance(override,dict):raise ValueError("Invalid camera AI settings")
+                cfg["ai_override"]=profile_values(override)
+                validate_profile(profile(hub.cfg,cfg["ai_override"]))
             spaces=[w.cfg for w in hub.spaces.values() if w.id!=cfg["id"]]+[cfg]
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":spaces})
             hass.async_create_task(hass.config_entries.async_reload(hub.entry.entry_id));result=True
@@ -96,8 +104,9 @@ async def request(hass,connection,msg):
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":[v.cfg for v in hub.spaces.values()]})
             w.wake.set();w.notify();result=True
         elif action=="settings":
-            values={}
+            values=profile_values(d)
             for k in DEFAULTS:
+                if k in PROFILE_DEFAULTS:continue
                 if k not in d:continue
                 default=DEFAULTS[k]
                 if isinstance(default,bool):values[k]=bool(d[k])
@@ -106,9 +115,16 @@ async def request(hass,connection,msg):
                     if not 0<=values[k]<=10000:raise ValueError("Invalid setting")
                     if k in ("arrival_seconds","departure_seconds","empty_interval","occupied_interval","trigger_interval") and values[k]<3:raise ValueError("Debounce must be at least three seconds")
                     if k in ("input_price","output_price") and values[k]<=0:raise ValueError("Token price must be positive")
-                else:values[k]=str(d[k])[:100]
+                else:values[k]=str(d[k])[:250]
+            if "ollama_url" in values:values["ollama_url"]=local_url(values["ollama_url"])
+            if "ollama_context" in values and not 1024<=values["ollama_context"]<=131072:raise ValueError("Invalid Ollama context")
             if values.get("mode",hub.cfg["mode"]) not in ("local","eco","enhanced","cloud"):raise ValueError("Invalid mode")
-            if d.get("api_key"):values["api_key"]=str(d["api_key"])
+            for k in SECRET_KEYS:
+                if d.get("clear_"+k):values[k]=""
+                elif d.get(k):values[k]=str(d[k]).strip()[:4096]
+            merged={**hub.cfg,**values}
+            validate_profile(merged)
+            for w in hub.spaces.values():validate_profile(profile(merged,w.cfg.get("ai_override")))
             if "inference_url" in values and values["inference_url"]:
                 from urllib.parse import urlsplit
                 url=urlsplit(values["inference_url"])
@@ -120,7 +136,10 @@ async def request(hass,connection,msg):
                 values["inference_token"]=""
             reconfigure=any(k in values and values[k]!=hub.cfg.get(k) for k in ("inference_url","inference_token"))
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,**values})
+            changed=any(hub.cfg.get(k)!=v for k,v in values.items())
             hub.cfg.update(values)
+            if changed:
+                for w in hub.spaces.values():w.capture_epoch+=1
             if reconfigure: await hub.configure_vision()
             for w in hub.spaces.values():
                 w.machine.arrival=hub.cfg["arrival_seconds"];w.machine.departure=hub.cfg["departure_seconds"]
