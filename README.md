@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimental local-first parking monitoring for Home Assistant, v0.4.0. [Slovensky](README.sk.md).
+Experimental local-first parking monitoring for Home Assistant, v0.5.0. [Slovensky](README.sk.md).
 
 ## Installation on HA OS
 
@@ -33,3 +33,7 @@ See [arrival capture and RTSP configuration](docs/ARRIVAL_CAPTURE.md) and the [n
 ## AI providers
 
 [Configuration, privacy, limits and pricing](docs/AI_PROVIDERS.md). Update the inference app to v0.4.0 to enable vehicle bounding boxes. Existing installations retain their current strategy until you opt in to Split.
+
+## Unified lifecycle
+
+Open **AI Parking → System** for the bilingual installation, update and recovery guide. Both components must first be installed as a matching v0.5.0 (or newer) pair. See [coordinated updates](docs/UNIFIED_UPDATES.md).

@@ -1,18 +1,40 @@
-name: Tagged release
+name: Paired release
 on:
   push:
+    branches: [main]
+    paths:
+      - 'custom_components/skycom_ai_parking/manifest.json'
+      - 'addon/skycom_ai_parking_inference/config.yaml'
     tags: ['v*']
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: ai-parking-release
+  cancel-in-progress: false
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install Pillow==13.0.0 PyYAML
+      - run: python -m pip install Pillow==13.0.0 PyYAML jinja2
+      - id: version
+        run: |
+          python - <<'PY'
+          import json,os,re,yaml
+          from pathlib import Path
+          v=json.loads(Path("custom_components/skycom_ai_parking/manifest.json").read_text())["version"]
+          a=yaml.safe_load(Path("addon/skycom_ai_parking_inference/config.yaml").read_text())["version"]
+          assert v==a and re.fullmatch(r"\d+\.\d+\.\d+",v)
+          tag="v"+v
+          if os.environ["GITHUB_REF_TYPE"]=="tag":assert os.environ["GITHUB_REF_NAME"]==tag
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:out.write("tag="+tag+"\n")
+          PY
       - run: python -m compileall -q custom_components addon
       - run: python -m unittest discover -s tests -v
       - uses: actions/setup-node@v4
@@ -20,7 +42,38 @@ jobs:
           node-version: '22'
       - run: node --check custom_components/skycom_ai_parking/frontend/parking.js
       - uses: home-assistant/actions/hassfest@master
+      - run: docker run --rm -v "$PWD:/workspace:ro" --entrypoint python ghcr.io/home-assistant/home-assistant:2026.12.0 /workspace/scripts/ha_import_smoke.py
       - run: python scripts/package.py
-      - run: gh release create "$GITHUB_REF_NAME" dist/skycom_ai_parking.zip --verify-tag --prerelease --generate-notes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-integration
+          path: dist/skycom_ai_parking.zip
+  inference:
+    uses: ./.github/workflows/addon.yml
+  publish:
+    needs: [verify,inference]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-integration
+          path: dist
+      - name: Publish one immutable paired release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 0
+          fi
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            test "$(git rev-list -n1 "$TAG")" = "$GITHUB_SHA"
+            gh release create "$TAG" dist/skycom_ai_parking.zip --verify-tag --generate-notes
+          else
+            gh release create "$TAG" dist/skycom_ai_parking.zip --target "$GITHUB_SHA" --generate-notes
+          fi

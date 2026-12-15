@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.4.0.
+Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.5.0.
 
 ## Inštalácia na HA OS
 
@@ -29,3 +29,7 @@ Na jednej reálnej inštalácii bola hlásená úspešná lokálna detekcia vozi
 ## AI provideri
 
 [Konfigurácia, limity, súkromie a ceny](docs/AI_PROVIDERS.md). Aktualizuj inference doplnok na v0.4.0 pre automatické výrezy vozidiel. Existujúca stratégia sa zachová, kým manuálne nezvolíš Split.
+
+## Spoločné aktualizácie
+
+V AI Parking → Systém a aktualizácie nájdeš podrobný návod. Najprv manuálne nainštaluj oba komponenty v zhodnej verzii v0.5.0 alebo novšej. Ďalšie aktualizácie môže koordinovať integrácia. [Podrobnosti](docs/UNIFIED_UPDATES.md).

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (unified lifecycle)
+
+- System & updates panel with Slovak/English guide, version discovery, entity selection, health check, coordinated update, explicit HA restart, recovery and persistent operation journal.
+- Full Supervisor backup before updating; monitoring paused and observations drained; inference app first, authenticated health/version/identity check, integration second, post-restart verification.
+- Optional automatic staging (disabled by default), only when enabled parking spaces are empty and both components advertise the same stable version. HA restart remains manual.
+- Matched release versions and synchronized package checks. No direct Supervisor API/token access, automatic rollback or unsupported local-file replacement.
+
 ## 0.4.0 (multi-provider AI)
 
 - Optional split vehicle classification and plate transcription via OpenAI, Ollama Cloud or a trusted Ollama Local server; Gemma 4 defaults for the split strategy. Legacy OpenAI and local-only mode remain unchanged by default.
