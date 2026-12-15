@@ -10,8 +10,8 @@ triggers:
 actions:
   - variables:
       ev: "{{ trigger.event.data }}"
-      arrival_text: "{{ as_timestamp(ev.arrival_at) | timestamp_custom('%H:%M:%S', true) }}"
-      photo_text: "{{ as_timestamp(ev.photo_at) | timestamp_custom('%H:%M:%S', true) if ev.photo_at else '—' }}"
+      arrival_text: "{{ ev.arrival_at | float | timestamp_custom('%H:%M:%S', true) }}"
+      photo_text: "{{ ev.photo_at | float | timestamp_custom('%H:%M:%S', true) if ev.photo_at else '—' }}"
   - action: notify.mobile_app_example_phone
     data:
       title: "🚗 Príchod vozidla"
