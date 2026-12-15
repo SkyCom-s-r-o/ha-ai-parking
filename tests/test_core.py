@@ -120,4 +120,4 @@ class ParkingTests(unittest.TestCase):
         self.store=core.Store(self.path)
         self.assertEqual(self.store.current("a")["id"],sid)
         self.assertIsNone(self.store.current("a")["confirmed_at"])
-        self.assertEqual(self.store.rows("PRAGMA user_version")[0]["user_version"],2)
+        self.assertEqual(self.store.rows("PRAGMA user_version")[0]["user_version"],3)

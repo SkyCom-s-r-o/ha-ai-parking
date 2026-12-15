@@ -57,7 +57,10 @@ class Store:
         for name in ("confirmed_at","identified_at","arrival_photo_at"):
             if name not in cols:
                 self.db.execute("ALTER TABLE sessions ADD COLUMN "+name+" REAL")
-        self.db.execute("PRAGMA user_version=2")
+        usage_cols={r[1] for r in self.db.execute("PRAGMA table_info(usage)")}
+        for name,kind in (("provider","TEXT"),("task","TEXT"),("latency","REAL"),("valid","INTEGER")):
+            if name not in usage_cols:self.db.execute("ALTER TABLE usage ADD COLUMN "+name+" "+kind)
+        self.db.execute("PRAGMA user_version=3")
         self.db.commit()
 
     def rows(self, sql, args=()):
@@ -135,7 +138,7 @@ class Store:
         rows=self.rows("SELECT COALESCE(SUM(CASE WHEN day=? THEN cost ELSE 0 END),0) AS today, COALESCE(SUM(cost),0) AS month, SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS calls FROM usage WHERE substr(day,1,7)=?",(day,day,day[:7]))
         return rows[0]
 
-    def reserve(self, sid, space, day, reason, cost, daily, monthly, model):
+    def reserve(self, sid, space, day, reason, cost, daily, monthly, model, provider="openai", task="combined"):
         with self.lock,self.db:
             if reason != "manual":
                 count=self.rows("SELECT COUNT(*) AS n FROM usage WHERE session=? AND reason "+("=?" if reason=="departure" else "IN ('arrival','retry')"),(sid,reason) if reason=="departure" else (sid,))[0]["n"]
@@ -146,15 +149,21 @@ class Store:
                     if last and time.time()-last < 15:
                         return None
             totals=self.totals(day)
-            if totals["today"]+cost>daily or totals["month"]+cost>monthly:
+            if cost>0 and (totals["today"]+cost>daily or totals["month"]+cost>monthly):
                 return None
             rid=str(uuid.uuid4())
-            self.db.execute("INSERT INTO usage(id,session,space,day,reason,state,cost,created,model) VALUES(?,?,?,?,?,?,?,?,?)",(rid,sid,space,day,reason,"reserved",cost,time.time(),model))
+            self.db.execute("INSERT INTO usage(id,session,space,day,reason,state,cost,created,model,provider,task) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(rid,sid,space,day,reason,"reserved",cost,time.time(),model,provider,task))
             return rid
 
-    def finish(self, rid, state, cost=None, input_tokens=None, output_tokens=None):
+    def finish(self, rid, state, cost=None, input_tokens=None, output_tokens=None, latency=None, valid=None):
         with self.lock,self.db:
-            self.db.execute("UPDATE usage SET state=?,cost=COALESCE(?,cost),input_tokens=?,output_tokens=? WHERE id=?",(state,cost,input_tokens,output_tokens,rid))
+            self.db.execute("UPDATE usage SET state=?,cost=COALESCE(?,cost),input_tokens=?,output_tokens=?,latency=?,valid=? WHERE id=?",(state,cost,input_tokens,output_tokens,latency,valid,rid))
+
+    def usage_breakdown(self,day):
+        return self.rows("""SELECT space,COALESCE(provider,'openai') AS provider,model,COALESCE(task,'combined') AS task,
+            COUNT(*) AS calls,SUM(cost)/1000000.0 AS cost,SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,
+            AVG(latency) AS latency,SUM(valid) AS valid FROM usage WHERE substr(day,1,7)=?
+            GROUP BY space,provider,model,task ORDER BY cost DESC""",(day[:7],))
 
     def history(self, space=None, limit=100, offset=0, query=""):
         where=["1=1"]; args=[]

@@ -33,3 +33,102 @@ async def recognize(client, store, executor, cfg, sid, space, day, reason, jpeg)
     except Exception:
         await executor(store.finish,rid,"unknown_outcome")
         return None
+
+
+# Split roles intentionally do not reuse the combined legacy prompt.
+# Ollama Cloud currently does not support structured outputs; parse and validate
+# the actual response rather than asking the cloud endpoint for a JSON schema.
+import re
+import time
+from .ai_config import local_url
+
+ROLE_FIELDS={"vehicle":("make","model","color","vehicle_type"),"plate":("plate",)}
+PROMPTS={
+    "vehicle":'Identify the vehicle in the image. Inspect manufacturer emblem, headlights, grille and body shape. Ignore the license plate. Do not guess uncertain attributes. Return only JSON: {"make":null,"model":null,"color":null,"vehicle_type":null}',
+    "plate":'Read the license plate in the image. Return only the visible characters without spaces. Do not guess. Use ? for any unreadable character. Ignore all other text.',
+}
+
+def parse_role(role,text):
+    if not isinstance(text,str) or len(text)>8000:return None
+    text=text.strip()
+    if role=="plate":
+        # Strict plain-text transcription. Partial or explanatory text is rejected.
+        if text.startswith('"') and text.endswith('"'):
+            try:text=json.loads(text)
+            except ValueError:return None
+        if not isinstance(text,str) or not re.fullmatch(r"[A-Za-z0-9 -]{3,15}",text):return None
+        plate=normalize(text)
+        if not plate or not any(c.isdigit() for c in plate) or not any(c.isalpha() for c in plate):return None
+        return {"plate":plate}
+    if text.startswith("```"):
+        m=re.fullmatch(r"```(?:json)?\s*(.*?)\s*```",text,re.S|re.I)
+        if not m:return None
+        text=m.group(1)
+    try:obj=json.loads(text)
+    except (ValueError,TypeError):return None
+    if not isinstance(obj,dict):return None
+    result={k:v.strip()[:80] for k,v in obj.items() if k in ROLE_FIELDS[role] and isinstance(v,str) and v.strip() and v.strip().lower() not in ("unknown","null","n/a","?","uncertain")}
+    return result or None
+
+def role_config(cfg,role,alternate=False):
+    key="fallback" if alternate else role
+    provider=cfg.get(key+"_provider","off")
+    model=cfg.get(key+"_model")
+    if provider=="off" or not model:return None
+    if provider=="openai":
+        url="https://api.openai.com/v1/responses";token=cfg.get("api_key")
+        if not token:return None
+    elif provider=="ollama_cloud":
+        url="https://ollama.com/api/chat";token=cfg.get("ollama_cloud_key")
+        if not token:return None
+    elif provider=="ollama_local":
+        if "cloud" in model.lower() or "remote" in model.lower():return None
+        url=local_url(cfg.get("ollama_url",""))+"/api/chat";token=cfg.get("ollama_local_token")
+    else:return None
+    return provider,model,url,token,0 if provider=="ollama_local" else cfg[key+"_input_price"],0 if provider=="ollama_local" else cfg[key+"_output_price"]
+
+async def recognize_role(client,store,executor,cfg,sid,space,day,reason,jpeg,role,alternate=False):
+    if cfg["mode"]=="local":return None
+    spec=role_config(cfg,role,alternate)
+    if not spec:return None
+    provider,model,url,token,ip,op=spec
+    cap=256 if role=="vehicle" else 128
+    ceiling=int(5000*ip+cap*op+1) if provider!="ollama_local" else 0
+    rid=await executor(store.reserve,sid,space,day,reason,ceiling,int(cfg["daily_limit"]*1e6),int(cfg["monthly_limit"]*1e6),model,provider,role)
+    if not rid:return None
+    image=base64.b64encode(jpeg).decode("ascii")
+    headers={"Authorization":"Bearer "+token} if token else {}
+    prompt=PROMPTS[role]
+    if provider=="openai":
+        payload={"model":model,"store":False,"max_output_tokens":cap,
+                 "input":[{"role":"user","content":[{"type":"input_text","text":prompt},
+                 {"type":"input_image","image_url":"data:image/jpeg;base64,"+image,"detail":"high"}]}]}
+    else:
+        payload={"model":model,"stream":False,"think":False,
+                 "messages":[{"role":"user","content":prompt,"images":[image]}],
+                 "options":{"temperature":0,"num_predict":cap}}
+        if provider=="ollama_local":payload["options"]["num_ctx"]=cfg.get("ollama_context",16384)
+    started=time.monotonic()
+    inp=out=None;cost=None
+    try:
+        async with client.post(url,json=payload,headers=headers,timeout=120 if provider=="ollama_local" else 30,allow_redirects=False) as resp:
+            if resp.status!=200:raise RuntimeError("AI response rejected")
+            body=await resp.json()
+        if provider=="openai":
+            usage=body.get("usage") or {}
+            inp,out=usage.get("input_tokens"),usage.get("output_tokens")
+            text="".join(c.get("text","") for item in body.get("output",[]) for c in item.get("content",[]) if c.get("type")=="output_text")
+            complete=body.get("status")=="completed"
+        else:
+            inp,out=body.get("prompt_eval_count"),body.get("eval_count")
+            text=(body.get("message") or {}).get("content","")
+            complete=body.get("done") is True and body.get("done_reason") not in ("length","error")
+        if not all(type(v) is int and v>=0 for v in (inp,out)):inp=out=None
+        if inp is not None:cost=int(inp*ip+out*op+.5)
+        elif provider=="ollama_local":cost=0
+        result=parse_role(role,text) if complete else None
+        await executor(store.finish,rid,"completed" if result else "invalid_response",cost,inp,out,time.monotonic()-started,bool(result))
+        return result
+    except Exception:
+        await executor(store.finish,rid,"unknown_outcome",cost,inp,out,time.monotonic()-started,False)
+        return None
