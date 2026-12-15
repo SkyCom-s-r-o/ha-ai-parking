@@ -1,5 +1,5 @@
 name: SkyCom AI Parking Inference
-version: "0.2.0"
+version: "0.3.0"
 slug: skycom_ai_parking_inference
 description: Local vehicle detection (YOLOX-S) and plate OCR (FastALPR) for AI Parking by SkyCom
 url: https://github.com/SkyCom-s-r-o/ha-ai-parking
@@ -13,7 +13,12 @@ options:
   token: ""
   detector: yolox_s.onnx
   threshold: 0.45
+  streams: []
 schema:
   token: password
   detector: list(yolox_s.onnx|yolox_nano.onnx)
   threshold: float(0.1,0.99)
+  streams:
+    - name: str
+      url: password
+      fps: int(2,5)

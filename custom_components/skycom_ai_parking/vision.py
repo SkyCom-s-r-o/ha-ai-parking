@@ -10,7 +10,7 @@ class Vision:
         self.detector=None
         self.alpr=None
 
-    def prepare(self, data, polygon, masks):
+    def prepare(self, data, polygon, masks, crop=True):
         from PIL import Image, ImageDraw, ImageOps
         image=ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGB")
         w,h=image.size
@@ -23,7 +23,7 @@ class Vision:
         image=Image.composite(image,Image.new("RGB",image.size),mask)
         bounds=mask.getbbox()
         if not bounds: raise ValueError("Empty ROI")
-        return image.crop(bounds)
+        return image.crop(bounds) if crop else image
 
     threshold=.45
 
@@ -148,6 +148,31 @@ class RemoteVision(Vision):
         body=self._post("/plate",image)
         plate,conf=body.get("plate"),body.get("confidence")
         return (plate,float(conf)) if plate and conf is not None else (None,None)
+
+    def capture_frames(self, stream, since, until, limit, roi, masks, crop=True):
+        """Authenticated bounded batch from the local capture service."""
+        import base64, json, math
+        from urllib.request import Request
+        from urllib.error import URLError
+        if not self.token: raise RuntimeError("RTSP capture requires an inference token")
+        headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json"}
+        body=json.dumps({"stream":stream,"since":since,"until":until,"limit":limit,
+                         "roi":roi,"masks":masks,"crop":crop}).encode()
+        for url in dict.fromkeys((self.url,*self.urls)):
+            try:
+                with self._open(Request(url+"/frames",data=body,headers=headers),8) as response:
+                    data=json.loads(response.read(17*1024*1024))
+                self.url=url
+                out=[]
+                for f in data["frames"][:limit]:
+                    at=float(f["at"])
+                    jpeg=base64.b64decode(f["jpeg"],validate=True)
+                    if math.isfinite(at) and since<=at<=until and len(jpeg)<=4*1024*1024:
+                        out.append((at,jpeg))
+                return sorted(out)
+            except (URLError,TimeoutError,OSError,ValueError,KeyError,TypeError):
+                continue
+        raise RuntimeError("RTSP capture unavailable")
 
     def healthy(self):
         from urllib.request import Request

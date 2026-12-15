@@ -27,7 +27,7 @@ RUN mkdir -p /models \
     | sha256sum -c -
 
 WORKDIR /app
-COPY vision.py server.py /app/
+COPY vision.py server.py stream_buffer.py /app/
 
 # Download and cache the FastALPR models at build time so the add-on starts offline.
 RUN python -I /app/server.py --warmup

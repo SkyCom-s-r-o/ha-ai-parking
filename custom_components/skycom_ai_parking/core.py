@@ -50,9 +50,14 @@ class Store:
           category TEXT);
         CREATE TABLE IF NOT EXISTS gaps (space TEXT NOT NULL, start REAL NOT NULL, end REAL);
         CREATE TABLE IF NOT EXISTS audit (session TEXT NOT NULL, at REAL NOT NULL, fields TEXT);
-        PRAGMA user_version=1;
         UPDATE usage SET state='unknown_outcome' WHERE state='reserved';
         """)
+        # Additive migration; preserve earlier sessions and usage.
+        cols={r[1] for r in self.db.execute("PRAGMA table_info(sessions)")}
+        for name in ("confirmed_at","identified_at","arrival_photo_at"):
+            if name not in cols:
+                self.db.execute("ALTER TABLE sessions ADD COLUMN "+name+" REAL")
+        self.db.execute("PRAGMA user_version=2")
         self.db.commit()
 
     def rows(self, sql, args=()):
@@ -89,7 +94,7 @@ class Store:
                 self.db.execute("UPDATE gaps SET end=? WHERE space=? AND end IS NULL",(now,space))
 
     def identify(self, sid, values, manual=False):
-        allowed = {"plate","make","model","color","vehicle_type","confidence","source","arrival_photo","departure_photo"}
+        allowed = {"plate","make","model","color","vehicle_type","confidence","source","arrival_photo","departure_photo","confirmed_at","identified_at","arrival_photo_at"}
         values = {k:v for k,v in values.items() if k in allowed}
         if "plate" in values:
             values["plate"] = normalize(values["plate"])
@@ -104,12 +109,25 @@ class Store:
                 if not old:
                     return
                 if old[0]["source"]=="manual":
-                    values={k:v for k,v in values.items() if k in ("arrival_photo","departure_photo")}
+                    values={k:v for k,v in values.items() if k in ("arrival_photo","departure_photo","arrival_photo_at","confirmed_at")}
                     if not values:return
                 if old[0]["plate"] and values.get("source")=="cloud_consensus":
                     return
             self.db.execute("UPDATE sessions SET "+",".join(k+"=?" for k in values)+" WHERE id=?",
                             (*values.values(),sid))
+
+    def identify_current(self, space, sid, values):
+        """Atomically bind asynchronous evidence to the current session."""
+        with self.lock, self.db:
+            row=self.current(space)
+            if not row or row["id"]!=sid: return False
+            if row["source"]=="manual": return False
+            if row["plate"] and values.get("plate") and row["plate"]!=normalize(values["plate"]):
+                return False
+            values=dict(values)
+            if row["identified_at"]: values.pop("identified_at",None)
+            self.identify(sid,values)
+            return True
 
     def totals(self, day):
         rows=self.rows("SELECT COALESCE(SUM(CASE WHEN day=? THEN cost ELSE 0 END),0) AS today, COALESCE(SUM(cost),0) AS month, SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS calls FROM usage WHERE substr(day,1,7)=?",(day,day,day[:7]))

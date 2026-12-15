@@ -5,6 +5,8 @@ POST /plate    body: JPEG  -> {"plate": str|null, "confidence": float|null}
 GET  /health               -> {"ok": true}
 """
 import json
+import base64
+import math
 import hmac
 import os
 import sys
@@ -15,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from vision import Vision  # noqa: E402
+from stream_buffer import streams_from_options
 
 MAX_BODY = 8 * 1024 * 1024
 options_path=Path("/data/options.json")
@@ -24,6 +27,7 @@ vision = Vision(os.environ.get("MODELS", "/models"), options.get("detector",os.e
 vision.threshold = float(options.get("threshold",os.environ.get("THRESHOLD", "0.45")))
 lock = threading.Lock()  # one inference at a time on small hosts
 ready = threading.Event()
+streams = {}
 
 
 def image(data):
@@ -57,6 +61,34 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(404, {"error": "not_found"})
 
+    def capture(self, data):
+        # Raw frames are never exposed via an unauthenticated endpoint.
+        if not TOKEN: return self.reply(403,{"error":"capture_requires_token"})
+        try:
+            q=json.loads(data)
+            stream=streams.get(q["stream"])
+            if stream is None: return self.reply(404,{"error":"unknown_stream"})
+            since,until=float(q["since"]),float(q["until"])
+            limit=max(1,min(30,int(q["limit"])))
+            if not all(math.isfinite(x) for x in (since,until)): raise ValueError()
+            roi=q["roi"];masks=q["masks"]
+            if len(masks)>30: raise ValueError()
+            for poly in [roi,*masks]:
+                if not 3<=len(poly)<=30: raise ValueError()
+                if not all(len(pt)==2 and all(0<=float(v)<=1 for v in pt) for pt in poly):
+                    raise ValueError()
+            out=[];size=0
+            for at,jpeg in stream.between(since,until,limit):
+                image=vision.prepare(jpeg,roi,masks,q.get("crop",True))
+                masked=vision.jpeg(image)
+                if len(masked)>4*1024*1024: continue
+                if size+len(masked)>12*1024*1024: break
+                out.append({"at":at,"jpeg":base64.b64encode(masked).decode("ascii")})
+                size+=len(masked)
+            return self.reply(200,{"frames":out})
+        except (ValueError,KeyError,TypeError):
+            return self.reply(400,{"error":"invalid_capture_request"})
+
     def do_POST(self):
         if not self.authorized(): return
         if not ready.is_set(): return self.reply(503,{"error":"models_not_ready"})
@@ -67,6 +99,8 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < length <= MAX_BODY:
             return self.reply(413, {"error": "invalid_body"})
         data = self.rfile.read(length)
+        if self.path=="/frames":
+            return self.capture(data)
         try:
             with lock:
                 if self.path == "/vehicle":
@@ -99,5 +133,9 @@ if __name__ == "__main__":
         warmup()
     else:
         warmup()
+        streams=streams_from_options(options) if TOKEN else {}
+        if options.get("streams") and not TOKEN:
+            print("RTSP streams disabled: configure inference token")
+        for stream in streams.values(): stream.start()
         print("AI Parking inference listening on :8099")
         ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
