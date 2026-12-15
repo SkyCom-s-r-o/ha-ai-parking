@@ -61,7 +61,7 @@ def parse_role(role,text):
         if text.startswith('"') and text.endswith('"'):
             try:text=json.loads(text)
             except ValueError:return None
-        if not isinstance(text,str) or not re.fullmatch(r"[A-Za-z0-9 -]{3,15}",text):return None
+        if not isinstance(text,str) or not re.fullmatch(r"[A-Za-z0-9]{3,12}",text):return None
         plate=normalize(text)
         if not plate or not any(c.isdigit() for c in plate) or not any(c.isalpha() for c in plate):return None
         return {"plate":plate}
