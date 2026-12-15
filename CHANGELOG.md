@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (multi-provider AI)
+
+- Optional split vehicle classification and plate transcription via OpenAI, Ollama Cloud or a trusted Ollama Local server; Gemma 4 defaults for the split strategy. Legacy OpenAI and local-only mode remain unchanged by default.
+- Global AI settings and inherited per-camera profiles with independent models, prices and optional secondary provider; shared write-only credentials and budget.
+- Masked YOLOX vehicle crops and tight FastALPR plate crops; no full-frame fallback for split recognition. Independent evidence is required before accepting an AI-read plate. Conflicting reads stay unknown.
+- Persistent shared two-call automatic arrival limit across providers/tasks; prioritize plate confirmation over vehicle enrichment. No periodic AI while parked.
+- Additive usage migration with provider, model, task, tokens, estimated cost, latency and parseable response count. Inference app v0.4.0 adds vehicle bounding boxes.
+
 ## 0.3.0 (arrival evidence)
 
 - RAM-only 30-second bounded capture history, separate occupancy/OCR polygons, optional authenticated RTSP capture in the inference app (2–5 sampled frames/s). Existing snapshot mode remains supported.

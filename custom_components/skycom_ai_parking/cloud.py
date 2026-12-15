@@ -16,22 +16,27 @@ async def recognize(client, store, executor, cfg, sid, space, day, reason, jpeg)
     payload={"model":cfg["model"],"store":False,"max_output_tokens":500,
              "input":[{"role":"user","content":[{"type":"input_text","text":"Read only a clearly visible vehicle registration plate in this private parking ROI. Never guess characters. Use null when uncertain. Make, model, color and type are estimates. Return JSON."},{"type":"input_image","image_url":"data:image/jpeg;base64,"+base64.b64encode(jpeg).decode(),"detail":"high"}]}],
              "text":{"format":{"type":"json_schema","name":"parking_vehicle","strict":True,"schema":SCHEMA}}}
+    started=time.monotonic()
+    cost=inp=out=None
     try:
-        async with client.post("https://api.openai.com/v1/responses",json=payload,headers={"Authorization":"Bearer "+cfg["api_key"]},timeout=30) as resp:
+        async with client.post("https://api.openai.com/v1/responses",json=payload,headers={"Authorization":"Bearer "+cfg["api_key"]},timeout=30,allow_redirects=False) as resp:
             resp.raise_for_status()
             body=await resp.json()
         usage=body["usage"]
         inp,out=usage["input_tokens"],usage["output_tokens"]
-        await executor(store.finish,rid,"completed",int(inp*cfg["input_price"]+out*cfg["output_price"]+.5),inp,out)
+        cost=int(inp*cfg["input_price"]+out*cfg["output_price"]+.5)
         texts=[c["text"] for item in body.get("output",[]) for c in item.get("content",[]) if c.get("type")=="output_text"]
         result=json.loads("".join(texts))
-        if not isinstance(result,dict): return None
+        if not isinstance(result,dict):
+            await executor(store.finish,rid,"invalid_response",cost,inp,out,time.monotonic()-started,False)
+            return None
         result={k:(v[:80] if isinstance(v,str) else None) for k,v in result.items() if k in FIELDS}
         result["plate"]=normalize(result.get("plate"))
         result["source"]="cloud"
+        await executor(store.finish,rid,"completed",cost,inp,out,time.monotonic()-started,True)
         return result
     except Exception:
-        await executor(store.finish,rid,"unknown_outcome")
+        await executor(store.finish,rid,"unknown_outcome",cost,inp,out,time.monotonic()-started,False)
         return None
 
 
@@ -44,7 +49,7 @@ from .ai_config import local_url
 
 ROLE_FIELDS={"vehicle":("make","model","color","vehicle_type"),"plate":("plate",)}
 PROMPTS={
-    "vehicle":'Identify the vehicle in the image. Inspect manufacturer emblem, headlights, grille and body shape. Ignore the license plate. Do not guess uncertain attributes. Return only JSON: {"make":null,"model":null,"color":null,"vehicle_type":null}',
+    "vehicle":'Identify the vehicle in the image. Inspect manufacturer emblem, headlights, grille and body shape. Ignore the license plate. Do not guess uncertain attributes. Return only JSON: {"make":null,"model":null,"color":null,"body_type":null}',
     "plate":'Read the license plate in the image. Return only the visible characters without spaces. Do not guess. Use ? for any unreadable character. Ignore all other text.',
 }
 
@@ -67,10 +72,12 @@ def parse_role(role,text):
     try:obj=json.loads(text)
     except (ValueError,TypeError):return None
     if not isinstance(obj,dict):return None
+    if "vehicle_type" not in obj and "body_type" in obj:obj["vehicle_type"]=obj["body_type"]
     result={k:v.strip()[:80] for k,v in obj.items() if k in ROLE_FIELDS[role] and isinstance(v,str) and v.strip() and v.strip().lower() not in ("unknown","null","n/a","?","uncertain")}
     return result or None
 
 def role_config(cfg,role,alternate=False):
+    if cfg.get(role+"_provider","off")=="off":return None
     key="fallback" if alternate else role
     provider=cfg.get(key+"_provider","off")
     model=cfg.get(key+"_model")

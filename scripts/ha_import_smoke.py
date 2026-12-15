@@ -40,6 +40,7 @@ async def main():
     assert status.extra_state_attributes["inference"]=="local"
     assert ParkingSensor(worker,"plate","License plate").extra_state_attributes is None
     await check_arrival_pipeline()
+    await check_split_pipeline()
     print("HA config flow, runtime imports, status diagnostics and arrival pipeline OK")
 
 async def check_arrival_pipeline():
@@ -102,6 +103,67 @@ async def check_arrival_pipeline():
             raise AssertionError("Unauthorized request allowed")
         except web.HTTPForbidden:
             pass
+        store.close()
+
+async def check_split_pipeline():
+    import tempfile,time
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import Image,ImageDraw
+    from custom_components.skycom_ai_parking.arrival import ArrivalMixin
+    from custom_components.skycom_ai_parking.capture import frame
+    from custom_components.skycom_ai_parking.const import DEFAULTS
+    from custom_components.skycom_ai_parking.core import Store
+    from custom_components.skycom_ai_parking import split_ai
+    class Worker(ArrivalMixin):
+        def notify(self):pass
+    async def run(fn,*args):
+        return await asyncio.to_thread(fn,*args)
+    with tempfile.TemporaryDirectory() as tmp:
+        store=Store(Path(tmp)/"db")
+        now=time.time()
+        def jpeg(n):
+            im=Image.new("RGB",(200,100),"white")
+            ImageDraw.Draw(im).rectangle((40+n,25,100+n,48),fill="black")
+            b=BytesIO();im.save(b,format="JPEG");return b.getvalue()
+        a,b=frame(now-2,jpeg(1)),frame(now-1,jpeg(4))
+        cfg={**DEFAULTS,"mode":"enhanced","ai_strategy":"split","ollama_cloud_key":"fake"}
+        w=Worker()
+        w.id="a";w.cfg={};w.enabled=True;w.stopping=False;w.capture_epoch=1
+        w.frames=[a,b];w.arrival_context=None;w.publish_lock=asyncio.Lock()
+        w.hub=SimpleNamespace(store=store,run=run,cfg=cfg,ai_lock=asyncio.Lock(),vision_lock=asyncio.Lock(),
+            vision=SimpleNamespace(vehicle_details=lambda im:{"present":True,"bbox":[20,10,180,90]}),
+            hass=SimpleNamespace())
+        sent=[]
+        async def mock_recognize(client,store,executor,cfg,sid,space,day,reason,jpeg,role,alternate=False):
+            rid=store.reserve(sid,space,day,reason,1,100,100,"mock","ollama_cloud",role)
+            if not rid:return None
+            sent.append(role)
+            store.finish(rid,"completed",1,1,1,.1,True)
+            return {"plate":"BA123XY"} if role=="plate" else {"make":"Test","model":"X"}
+        def session(space="a"):
+            w.id=space
+            sid=store.transition(space,now-3,"arrival")
+            store.identify(sid,{"confirmed_at":now})
+            return sid
+        details={f.digest:{"bbox":[40,25,105,48],"confidence":.4} for f in (a,b)}
+        with patch.object(split_ai,"recognize_role",side_effect=mock_recognize),patch.object(split_ai,"async_get_clientsession",return_value=None):
+            sid=session()
+            await w.resolve_batch(sid,[a,b],[(a,(None,None)),(b,(None,None))],details,"arrival",None,1)
+            assert store.current("a")["plate"]=="BA123XY" and sent==["plate","plate"],sent
+            assert store.current("a")["make"] is None
+            sid=session("b");sent.clear()
+            await w.resolve_batch(sid,[a,b],[(a,("BA123XY",.99)),(b,("BA123XY",.97))],details,"arrival",None,1)
+            assert sent==["vehicle"] and store.current("b")["make"]=="Test",sent
+            sid=session("c");sent.clear()
+            w.cfg={"ai_override":{"mode":"local"}}
+            await w.resolve_batch(sid,[a,b],[(a,(None,None)),(b,(None,None))],details,"arrival",None,1)
+            assert not sent
+            w.cfg={}
+            sid=session("d");sent.clear()
+            await w.resolve_batch(sid,[a,b],[(a,(None,None)),(b,(None,None))],{},"arrival",None,1)
+            assert sent==["vehicle"] and store.current("d")["plate"] is None
         store.close()
 
 asyncio.run(main())

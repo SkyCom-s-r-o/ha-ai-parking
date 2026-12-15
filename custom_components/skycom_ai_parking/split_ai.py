@@ -36,7 +36,8 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
             other=next((x for x in pool[1:] if abs(x[1].at-first.at)>=.25 and x[2]!=jpeg),None)
             # If no independent evidence exists, keep unknown without spending money.
             if other or any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p) for f,(p,c) in readings):
-                result=await call(jpeg,"plate",not bool(role_config(cfg,"plate")))
+                primary=bool(role_config(cfg,"plate"))
+                result=await call(jpeg,"plate",not primary)
                 value=normalize((result or {}).get("plate"))
                 local_match=bool(value and strong=={value} and any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p)==value for f,(p,c) in readings))
                 if value and (not strong or value in strong):
@@ -50,9 +51,16 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
                         verify=await call(second_jpeg,"plate",alternate)
                         if verify and normalize(verify.get("plate"))==value:
                             await worker.apply_identification(sid,value,None,"cloud_consensus",first,epoch)
-                elif other and strong and role_config(cfg,"plate",True):
+                elif strong and primary and role_config(cfg,"plate",True):
                     # An alternate provider may corroborate independent strong local OCR.
-                    _,second,second_jpeg=other
+                    # Prefer the crop that has a different strong local reading.
+                    alternate_crops=[(f,j) for _,f,j in pool if any(
+                        local.digest!=f.digest and abs(local.at-f.at)>=.25 and c is not None and c>=.90 and normalize(p) in strong
+                        for local,(p,c) in readings)]
+                    if alternate_crops:
+                        second,second_jpeg=alternate_crops[0]
+                    else:
+                        second,second_jpeg=first,None
                     verify=await call(second_jpeg,"plate",True)
                     value=normalize((verify or {}).get("plate"))
                     if value and strong=={value} and any(f.digest!=second.digest and abs(f.at-second.at)>=.25 and c is not None and c>=.90 and normalize(p)==value for f,(p,c) in readings):

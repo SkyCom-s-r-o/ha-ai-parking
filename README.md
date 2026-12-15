@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimental local-first parking monitoring for Home Assistant, v0.3.0. [Slovensky](README.sk.md).
+Experimental local-first parking monitoring for Home Assistant, v0.4.0. [Slovensky](README.sk.md).
 
 ## Installation on HA OS
 
@@ -16,7 +16,7 @@ On a self-managed glibc Python environment native inference remains possible; se
 
 ## Behaviour and privacy
 
-Vehicle sensor transitions only wake local observation; they never close a session. Three distinct observations with debounce confirm transitions. SQLite preserves open sessions and paid-call reservations. The cloud is never polled in steady occupied state. Local mode is default; OpenAI is opt-in. Photos default off; ROI and masks are applied before cloud or inference requests. History defaults to 90 days, photos to 30. The panel and history API are admin-only. Local inference needs no OpenAI subscription.
+Vehicle sensor transitions only wake local observation; they never close a session. Three distinct observations with debounce confirm transitions. SQLite preserves open sessions and paid-call reservations. The cloud is never polled in steady occupied state. Local mode is default; external AI is opt-in. Photos default off; ROI and masks are applied before cloud or inference requests. History defaults to 90 days, photos to 30. The panel and history API are admin-only. Local inference needs no OpenAI subscription.
 
 ## Status
 
@@ -29,3 +29,7 @@ See the [anonymized three-view Home Assistant dashboard](examples/README.md) (SK
 ## Arrival capture
 
 See [arrival capture and RTSP configuration](docs/ARRIVAL_CAPTURE.md) and the [notification example](examples/arrival-notification.yaml).
+
+## AI providers
+
+[Configuration, privacy, limits and pricing](docs/AI_PROVIDERS.md). Update the inference app to v0.4.0 to enable vehicle bounding boxes. Existing installations retain their current strategy until you opt in to Split.

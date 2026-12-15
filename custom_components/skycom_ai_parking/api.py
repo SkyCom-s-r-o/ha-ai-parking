@@ -112,7 +112,7 @@ async def request(hass,connection,msg):
                 if isinstance(default,bool):values[k]=bool(d[k])
                 elif isinstance(default,(int,float)):
                     values[k]=type(default)(d[k])
-                    if not 0<=values[k]<=10000:raise ValueError("Invalid setting")
+                    if not 0<=values[k]<=(131072 if k=="ollama_context" else 10000):raise ValueError("Invalid setting")
                     if k in ("arrival_seconds","departure_seconds","empty_interval","occupied_interval","trigger_interval") and values[k]<3:raise ValueError("Debounce must be at least three seconds")
                     if k in ("input_price","output_price") and values[k]<=0:raise ValueError("Token price must be positive")
                 else:values[k]=str(d[k])[:250]

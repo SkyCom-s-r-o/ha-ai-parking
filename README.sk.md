@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.3.0.
+Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.4.0.
 
 ## Inštalácia na HA OS
 
@@ -14,7 +14,7 @@ Experimentálna lokálna integrácia parkovania pre Home Assistant, v0.3.0.
 
 ## Súkromie a prevádzka
 
-Predvolený režim je lokálny, bez GPT poplatkov. OpenAI vyžaduje výslovné povolenie. História 90 dní, fotografie 30 dní (predvolene vypnuté). Neznáma EČV zostane neznáma; vypnutie detekčného senzora neznamená odchod.
+Predvolený režim je lokálny, bez GPT poplatkov. Externé AI vyžaduje výslovné povolenie. História 90 dní, fotografie 30 dní (predvolene vypnuté). Neznáma EČV zostane neznáma; vypnutie detekčného senzora neznamená odchod.
 
 Na jednej reálnej inštalácii bola hlásená úspešná lokálna detekcia vozidla a prázdneho parkoviska. Čítanie EČV naostro a kompletná relácia ešte nie sú overené. [Známe obmedzenia](docs/VALIDATION.md).
 
@@ -25,3 +25,7 @@ Na jednej reálnej inštalácii bola hlásená úspešná lokálna detekcia vozi
 ## Zachytávanie príchodu
 
 [Konfigurácia OCR zóny, RTSP a časovania](docs/ARRIVAL_CAPTURE.md) a [ukážková notifikačná automatizácia](examples/arrival-notification.yaml).
+
+## AI provideri
+
+[Konfigurácia, limity, súkromie a ceny](docs/AI_PROVIDERS.md). Aktualizuj inference doplnok na v0.4.0 pre automatické výrezy vozidiel. Existujúca stratégia sa zachová, kým manuálne nezvolíš Split.
