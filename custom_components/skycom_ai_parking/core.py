@@ -103,6 +103,7 @@ class Store:
         with self.lock, self.db:
             if manual:
                 values["source"]="manual"
+                if values.get("plate"):values["identified_at"]=time.time()
                 self.db.execute("INSERT INTO audit VALUES(?,?,?)",(sid,time.time(),json.dumps(list(values))))
             else:
                 old=self.rows("SELECT * FROM sessions WHERE id=?",(sid,))

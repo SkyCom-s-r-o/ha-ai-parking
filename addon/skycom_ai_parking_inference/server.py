@@ -108,8 +108,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/debug":
                     return self.reply(200, {"detections": vision.vehicle(image(data), debug=True)})
                 if self.path == "/plate":
-                    plate, confidence = vision.read_plate(image(data))
-                    return self.reply(200, {"plate": plate, "confidence": confidence})
+                    return self.reply(200, vision.read_plate_details(image(data)))
             self.reply(404, {"error": "not_found"})
         except Exception as exc:  # report, never crash the server
             self.reply(500, {"error": str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__})

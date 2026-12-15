@@ -67,19 +67,33 @@ class Vision:
         valid=vehicle&(scores>=self.threshold)&inside&(area>=.025)
         return bool(np.any(valid))
 
-    def read_plate(self,image):
+    def read_plate_details(self,image):
         import numpy as np
         from fast_alpr import ALPR
         if self.alpr is None:
             self.alpr=ALPR(detector_model="yolo-v9-t-384-license-plate-end2end",ocr_model="cct-s-v2-global-model")
         results=self.alpr.predict(np.ascontiguousarray(np.asarray(image)[:,:,::-1]))
-        found=[]
-        for r in results:
-            if r.ocr is None: continue
-            conf=r.ocr.confidence
-            if not isinstance(conf,(float,int)): conf=float(np.min(conf))
-            found.append((r.ocr.text,float(conf)))
-        return found[0] if len(found)==1 else (None,None)
+        if len(results)!=1:
+            return {"plate":None,"confidence":None,"bbox":None,"ambiguous":len(results)>1}
+        r=results[0]
+        bbox=getattr(getattr(r,"detection",None),"bounding_box",None)
+        box=None
+        if bbox is not None:
+            x1,y1,x2,y2=[int(getattr(bbox,k)) for k in ("x1","y1","x2","y2")]
+            w,h=image.size
+            box=[max(0,x1),max(0,y1),min(w,x2),min(h,y2)]
+            if box[2]<=box[0] or box[3]<=box[1]:box=None
+        text,conf=None,None
+        if r.ocr is not None:
+            text=r.ocr.text
+            if r.ocr.confidence is not None and np.size(r.ocr.confidence):
+                conf=float(np.min(r.ocr.confidence))
+                if not np.isfinite(conf) or not 0<=conf<=1:conf=None
+        return {"plate":text,"confidence":conf,"bbox":box,"ambiguous":False}
+
+    def read_plate(self,image):
+        d=self.read_plate_details(image)
+        return d.get("plate"),d.get("confidence")
 
     def jpeg(self,image):
         buffer=BytesIO(); image.save(buffer,format="JPEG",quality=88)
@@ -144,10 +158,23 @@ class RemoteVision(Vision):
         if type(value) is not bool: raise RuntimeError("Invalid inference response")
         return value
 
-    def read_plate(self, image):
+    def read_plate_details(self, image):
+        import math
         body=self._post("/plate",image)
         plate,conf=body.get("plate"),body.get("confidence")
-        return (plate,float(conf)) if plate and conf is not None else (None,None)
+        conf=float(conf) if conf is not None else None
+        if conf is not None and (not math.isfinite(conf) or not 0<=conf<=1):conf=None
+        box=body.get("bbox")
+        if not isinstance(box,list) or len(box)!=4 or not all(type(v) is int for v in box):
+            box=None
+        if box and not (0<=box[0]<box[2]<=image.width and 0<=box[1]<box[3]<=image.height):
+            box=None
+        return {"plate":plate if isinstance(plate,str) else None,"confidence":conf,"bbox":box,
+                "ambiguous":body.get("ambiguous") is True}
+
+    def read_plate(self,image):
+        d=self.read_plate_details(image)
+        return d["plate"],d["confidence"]
 
     def capture_frames(self, stream, since, until, limit, roi, masks, crop=True):
         """Authenticated bounded batch from the local capture service."""

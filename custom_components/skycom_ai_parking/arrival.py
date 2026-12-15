@@ -2,7 +2,7 @@
 import asyncio
 import time
 from io import BytesIO
-from .capture import candidates, frame as evidence_frame
+from .capture import candidates, frame as evidence_frame, plate_quality, cloud_crop
 from .core import consensus, normalize
 from .vision import RemoteVision
 from .cloud import recognize
@@ -26,8 +26,8 @@ class ArrivalMixin:
         rows=await self.hub.run(self.hub.store.rows,"SELECT * FROM sessions WHERE id=? AND space=?",(sid,self.id))
         return rows[0] if rows else None
 
-    async def active(self,sid):
-        if not self.enabled or self.stopping: return False
+    async def active(self,sid,epoch=None):
+        if not self.enabled or self.stopping or (epoch is not None and epoch!=self.capture_epoch): return False
         row=await self.hub.run(self.hub.store.current,self.id)
         return bool(row and row["id"]==sid)
 
@@ -52,26 +52,31 @@ class ArrivalMixin:
         await asyncio.sleep(max(0,ctx["confirmed"]+15-time.time()))
         await self.publish_ready(ctx)
 
-    async def apply_identification(self,sid,plate,confidence,source,best):
+    async def apply_identification(self,sid,plate,confidence,source,best,epoch=None):
         hub=self.hub
-        if not await self.active(sid):return False
+        if not await self.active(sid,epoch):return False
         row=await self.session_row(sid)
         if not row or row.get("source")=="manual":return False
         values={"plate":plate,"confidence":confidence,"source":source,"identified_at":time.time()}
         known=await hub.run(hub.store.rows,"SELECT * FROM vehicles WHERE plate=?",(plate,))
         if known:
             values.update({k:known[0][k] for k in ("make","model","color") if known[0][k]})
-        saved=await hub.run(hub.store.identify_current,self.id,sid,values)
-        if not saved:return False
-        # A proven earlier frame replaces the generic arrival photo; no photo is
-        # written when photo storage is disabled.
+        name=None
+        # Commit plate and selected photo together so notification payloads cannot
+        # observe a new plate paired with the old generic image.
         if hub.cfg["photos"] and best and not row.get("identified_at"):
             name=await hub.run(hub.write_photo,best.jpeg)
-            attached=await hub.run(hub.store.identify_current,self.id,sid,{"arrival_photo":name,"arrival_photo_at":best.at})
-            if attached and row.get("arrival_photo"):
+            values.update(arrival_photo=name,arrival_photo_at=best.at)
+        if not await self.active(sid,epoch):
+            if name:await hub.run(hub.remove_photos,[name])
+            return False
+        saved=await hub.run(hub.store.identify_current,self.id,sid,values)
+        if name:
+            if saved and row.get("arrival_photo"):
                 await hub.run(hub.remove_photos,[row["arrival_photo"]])
-            elif not attached:
+            elif not saved:
                 await hub.run(hub.remove_photos,[name])
+        if not saved:return False
         self.current=await hub.run(hub.store.current,self.id)
         self.notify()
         await self.publish_plate(sid)
@@ -80,7 +85,7 @@ class ArrivalMixin:
     async def collect_stream(self,ctx,end):
         hub=self.hub
         stream=self.cfg.get("capture_stream")
-        if not stream or ctx["capture_source"]!="rtsp" or not isinstance(hub.vision,RemoteVision):
+        if ctx["epoch"]!=self.capture_epoch or not stream or ctx["capture_source"]!="rtsp" or not isinstance(hub.vision,RemoteVision):
             return []
         try:
             data=await hub.run(hub.vision.capture_frames,stream,ctx["lower"],end,24,
@@ -96,17 +101,18 @@ class ArrivalMixin:
             batch=initial+await self.collect_stream(ctx,ctx["capture_at"])
             first=candidates(batch,ctx["lower"],ctx["confirmed"]+15,6)
             readings=[]
-            seen=set()
-            await self.read_batch(sid,first,readings,seen)
+            seen=set();details={}
+            await self.read_batch(sid,first,readings,seen,details,ctx["epoch"])
             value,confidence=consensus([v for _,v in readings])
-            if not value and await self.active(sid):
+            if not value and await self.active(sid,ctx["epoch"]):
                 # Allow post-arrival frames while acquisition continues.
                 await asyncio.sleep(max(0,ctx["confirmed"]+10-time.time()))
+                if not await self.active(sid,ctx["epoch"]):return
                 end=min(time.time(),ctx["confirmed"]+15)
                 batch+=self.evidence.between(ctx["lower"],end)+await self.collect_stream(ctx,end)
                 remaining=candidates([f for f in batch if f.digest not in seen and all(abs(f.at-old.at)>=.25 for old,_ in readings)],ctx["lower"],end,max(0,10-len(seen)))
-                await self.read_batch(sid,remaining,readings,seen)
-            await self.resolve_batch(sid,batch,readings,"arrival",ctx["expected"])
+                await self.read_batch(sid,remaining,readings,seen,details,ctx["epoch"])
+            await self.resolve_batch(sid,batch,readings,details,"arrival",ctx["expected"],ctx["epoch"])
         except Exception:
             self.error="Arrival identification unavailable"
         finally:
@@ -114,38 +120,40 @@ class ArrivalMixin:
             await self.publish_ready(ctx)
             self.notify()
 
-    async def read_batch(self,sid,batch,readings,seen):
+    async def read_batch(self,sid,batch,readings,seen,details,epoch):
         from PIL import Image
         hub=self.hub
         if hub.cfg["mode"]=="cloud":return
         for f in batch:
-            if not await self.active(sid) or len(seen)>=10:return
+            if not await self.active(sid,epoch) or len(seen)>=10:return
             if f.digest in seen or any(abs(f.at-old.at)<.25 for old,_ in readings):continue
             seen.add(f.digest)
             def read():
                 with Image.open(BytesIO(f.jpeg)) as img:
-                    return hub.vision.read_plate(img.convert("RGB"))
+                    return hub.vision.read_plate_details(img.convert("RGB"))
             try:
                 async with hub.vision_lock:
                     result=await hub.run(read)
-                readings.append((f,result))
+                details[f.digest]=result
+                readings.append((f,(result.get("plate"),result.get("confidence"))))
             except Exception:
                 self.error="Local OCR unavailable"
 
-    async def identify_batch(self,sid,batch,reason):
-        readings=[]
-        await self.read_batch(sid,batch,readings,set())
-        await self.resolve_batch(sid,batch,readings,reason,None)
+    async def identify_batch(self,sid,batch,reason,epoch):
+        readings=[];details={}
+        await self.read_batch(sid,batch,readings,set(),details,epoch)
+        await self.resolve_batch(sid,batch,readings,details,reason,None,epoch)
 
-    async def resolve_batch(self,sid,batch,readings,reason,expected):
+    async def resolve_batch(self,sid,batch,readings,details,reason,expected,epoch):
         hub=self.hub
-        if not await self.active(sid):return
+        if not await self.active(sid,epoch):return
         plate,conf=consensus([v for _,v in readings])
         if expected and plate and expected!=plate: return
         if plate:
             matches=[(f,c) for f,(p,c) in readings if normalize(p)==plate and c is not None and c>=.90]
-            best=max(matches,key=lambda fc:(fc[1],fc[0].quality))[0]
-            if not await self.apply_identification(sid,plate,conf,"local",best):return
+            ranked_matches=[(await hub.run(plate_quality,f,details.get(f.digest,{})),f) for f,c in matches]
+            best=max(ranked_matches,key=lambda sf:sf[0])[1]
+            if not await self.apply_identification(sid,plate,conf,"local",best,epoch):return
         # Conflicting strong local reads must not be resolved by guessing in cloud.
         strong={normalize(p) for _,(p,c) in readings if c is not None and c>=.90 and normalize(p)}
         if len(strong)>1:return
@@ -155,22 +163,20 @@ class ArrivalMixin:
         if hub.cfg["mode"]=="local" or not (reason=="manual" or hub.cfg["mode"]=="cloud" or not row["plate"] or (hub.cfg["mode"]=="enhanced" and not known)):return
         # Prefer actual OCR evidence over generic image quality. Never upsample an
         # uncertain string into a confirmed registration. Cloud uses masked OCR ROI.
-        scores={f.digest:(c or 0) for f,(_,c) in readings}
-        ranked=sorted(candidates(batch,min((f.at for f in batch),default=0),time.time(),10),
-                      key=lambda f:(scores.get(f.digest,0),f.quality),reverse=True)
+        pool=[f for f in candidates(batch,min((f.at for f in batch),default=0),time.time(),10)
+              if not details.get(f.digest,{}).get("ambiguous")]
+        ranked=sorted([(await hub.run(plate_quality,f,details.get(f.digest,{})),f) for f in pool],
+                      key=lambda sf:sf[0],reverse=True)
+        ranked=[f for _,f in ranked]
         if not ranked:return
         async def call(f,why):
-            from PIL import Image
-            def prepare():
-                with Image.open(BytesIO(f.jpeg)) as image:
-                    image.thumbnail((1600,1200))
-                    return hub.vision.jpeg(image)
-            jpeg=await hub.run(prepare)
+            # In enhanced mode keep vehicle context; otherwise prioritize plate crop.
+            jpeg=await hub.run(cloud_crop,f,{} if hub.cfg["mode"]=="enhanced" else details.get(f.digest,{}))
             async with hub.ai_lock:
-                if not await self.active(sid) or hub.cfg["mode"]=="local":return None
+                if not await self.active(sid,epoch) or hub.cfg["mode"]=="local":return None
                 return await recognize(async_get_clientsession(hub.hass),hub.store,hub.run,dict(hub.cfg),sid,self.id,dt_util.now().date().isoformat(),why,jpeg)
         first=await call(ranked[0],reason)
-        if not first or not await self.active(sid):return
+        if not first or not await self.active(sid,epoch):return
         candidate=normalize(first.pop("plate",None))
         first["source"]="local+cloud" if row["plate"] else "cloud"
         await hub.run(hub.store.identify_current,self.id,sid,first)
@@ -181,6 +187,6 @@ class ArrivalMixin:
             if current and current["id"]==sid and not current["plate"]:
                 second=await call(second_frame,"retry")
                 if second and normalize(second.get("plate"))==candidate:
-                    await self.apply_identification(sid,candidate,None,"cloud_consensus",ranked[0])
+                    await self.apply_identification(sid,candidate,None,"cloud_consensus",ranked[0],epoch)
         self.current=await hub.run(hub.store.current,self.id)
         self.notify()

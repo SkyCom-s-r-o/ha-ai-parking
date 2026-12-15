@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import hashlib
 import time
 import uuid
 from collections import deque
@@ -109,6 +110,7 @@ class Worker(ArrivalMixin):
         self.arrival_context=None
         self.publish_lock=asyncio.Lock()
         self.capture_source="snapshot"
+        self.capture_epoch=0
         self.capture_error=None
         self.last_frame_at=None
         self.last_positive_at=None
@@ -144,6 +146,7 @@ class Worker(ArrivalMixin):
                 else:
                     self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
                     self.boundary=time.time()
+                    self.capture_epoch+=1
                     await self.hub.run(self.machine.observe,None,time.time())
                     self.notify()
             except Exception as exc:
@@ -151,6 +154,7 @@ class Worker(ArrivalMixin):
                 failed=True
                 self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
                 self.boundary=time.time()
+                self.capture_epoch+=1
                 await self.hub.run(self.machine.observe,None,time.time())
                 self.notify()
                 _LOG.debug("Parking observation failed: %s",self.error)
@@ -188,7 +192,12 @@ class Worker(ArrivalMixin):
 
     async def sample(self):
         hub=self.hub
+        previous_source=self.capture_source
         now,raw=await self.acquire()
+        if previous_source!=self.capture_source:
+            self.capture_epoch+=1
+            self.boundary=now
+            self.evidence.clear();self.plates.clear();self.plate_samples.clear()
         self.available=True
         if self.last_frame_at is not None and now<=self.last_frame_at:
             return
@@ -196,17 +205,22 @@ class Worker(ArrivalMixin):
         async with hub.vision_lock:
             image=await hub.run(hub.vision.prepare,raw,self.cfg["roi"],self.cfg.get("masks",[]))
             ocr_image=await hub.run(hub.vision.prepare,raw,self.cfg.get("ocr_roi") or self.cfg["roi"],self.cfg.get("masks",[]))
-            fingerprint=await hub.run(hub.vision.fingerprint,image)
+            # Full snapshot digest includes camera overlays outside the occupancy crop.
+            fingerprint=await hub.run(lambda:hashlib.sha256(raw).hexdigest())
             # Buffer the OCR zone even if occupancy ROI has not yet changed.
             ocr_jpeg=await hub.run(hub.vision.jpeg,ocr_image)
             candidate=await hub.run(evidence_frame,now,ocr_jpeg)
             self.evidence.append(candidate)
             if fingerprint==self.last_fingerprint:
-                if now-self.last_change>120:
-                    self.available=False
-                    raise RuntimeError("Possible frozen camera")
-                return
-            self.last_fingerprint=fingerprint; self.last_change=now
+                if self.capture_source!="rtsp":
+                    if now-self.last_change>120:
+                        self.available=False
+                        raise RuntimeError("Possible frozen camera")
+                    return
+                # A freshly decoded RTSP frame may have the same pixels. Its capture
+                # timestamp is independent for occupancy, but OCR still deduplicates.
+            else:
+                self.last_fingerprint=fingerprint; self.last_change=now
             stats=await hub.run(image.convert,"L")
             low,high=await hub.run(stats.getextrema)
             if high-low<20: raise RuntimeError("Unusable frame")
@@ -273,7 +287,7 @@ class Worker(ArrivalMixin):
                     initial=[candidate]
                 self.arrival_context={"sid":sid,"first":first,"confirmed":confirmed,"lower":lower,
                     "capture_at":now,"capture_source":self.capture_source,"expected":row["plate"],
-                    "ready":False,"sent_plate":None,"busy":True,"allow_pre":action=="arrival" and not was_recovering}
+                    "ready":False,"sent_plate":None,"busy":True,"epoch":self.capture_epoch}
                 ctx=self.arrival_context
                 self.last_event={"type":action,"session_id":sid,"at":confirmed}
                 self.notify()
@@ -288,7 +302,9 @@ class Worker(ArrivalMixin):
             if action in ("departure","replacement"):
                 self.boundary=now
                 self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
-                if action=="departure": self.last_positive=None
+                if action=="departure":
+                    self.last_positive=None
+                    self.capture_epoch+=1
                 else: self.evidence.append(candidate)
         self.current=await hub.run(hub.store.current,self.id)
         if present and plate and self.current and not self.current["plate"]:
@@ -315,4 +331,4 @@ class Worker(ArrivalMixin):
         sid=self.current["id"]
         batch=candidates(self.evidence.between(self.current["arrival"],time.time()),self.current["arrival"],time.time(),10)
         if not batch:return
-        await self.identify_batch(sid,batch,"manual")
+        await self.identify_batch(sid,batch,"manual",self.capture_epoch)

@@ -65,3 +65,32 @@ def candidates(frames, start, end, limit=10):
         if len(chosen)>=limit: break
         if f not in chosen: chosen.append(f)
     return sorted(chosen,key=lambda f:-f.quality)
+
+def plate_quality(item, detail):
+    """Rank actual plate pixels when available; bbox ratio is not a calibrated angle."""
+    from PIL import Image, ImageFilter, ImageStat
+    confidence=detail.get("confidence") or 0
+    bbox=detail.get("bbox")
+    if not bbox:
+        return .35*confidence+.30*item.quality
+    with Image.open(BytesIO(item.jpeg)) as image:
+        plate=image.crop(tuple(bbox)).convert("L")
+        w,h=plate.size
+        sharp=ImageStat.Stat(plate.filter(ImageFilter.FIND_EDGES)).stddev[0]
+        light=ImageStat.Stat(plate).mean[0]
+    return (.35*confidence+.25*min(sharp/65,1)+.20*min(w/180,1)+
+            .15*min(w/max(h,1)/3,1)+.05*max(0,1-abs(light-128)/128))
+
+def cloud_crop(item, detail):
+    """Keep enough context around a detected plate; never invent missing pixels."""
+    from PIL import Image
+    with Image.open(BytesIO(item.jpeg)) as image:
+        box=detail.get("bbox")
+        if box:
+            x1,y1,x2,y2=box
+            dx,dy=(x2-x1)*.25,(y2-y1)*.60
+            image=image.crop((max(0,int(x1-dx)),max(0,int(y1-dy)),
+                              min(image.width,int(x2+dx)),min(image.height,int(y2+dy))))
+        image.thumbnail((1600,1200))
+        out=BytesIO();image.save(out,format="JPEG",quality=92)
+        return out.getvalue()
