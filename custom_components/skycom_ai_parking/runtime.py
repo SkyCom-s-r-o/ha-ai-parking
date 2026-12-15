@@ -17,6 +17,7 @@ from .capture import Buffer, frame as evidence_frame, candidates
 from .arrival import ArrivalMixin
 from .vision import Vision, RemoteVision, local_runtime_available
 from .cloud import recognize
+from .lifecycle import Lifecycle
 
 _LOG=logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ class Hub:
         self.vision_lock=asyncio.Lock()
         self.cfg={**DEFAULTS,**entry.data,**entry.options}
         self.tasks=set()
+        self.maintenance_pause=False
+        self.lifecycle=Lifecycle(self)
 
     async def run(self,fn,*args):
         return await self.hass.async_add_executor_job(fn,*args)
@@ -43,6 +46,7 @@ class Hub:
         await self.configure_vision()
 
         
+        await self.lifecycle.start()
         spaces=self.entry.options.get("spaces") or [{"id":self.entry.entry_id,"name":self.entry.data["name"],"camera":self.entry.data["camera"],"trigger":self.entry.data.get("trigger"),"roi":[[0,0],[1,0],[1,1],[0,1]],"masks":[],"enabled":False}]
         for cfg in spaces:
             worker=Worker(self,cfg)
@@ -62,7 +66,26 @@ class Hub:
             else:
                 self.vision=Vision(self.root/"models")
 
+    async def quiesce(self):
+        self.maintenance_pause=True
+        for w in self.spaces.values():
+            w.capture_epoch+=1;w.wake.set()
+        # Wait until observations finish and all queued recognition jobs drain.
+        for w in self.spaces.values():
+            async with w.sample_lock:pass
+        await asyncio.gather(*list(self.tasks),return_exceptions=True)
+        for w in self.spaces.values():
+            w.evidence.clear();w.frames.clear();w.plates.clear();w.plate_samples.clear()
+            await self.run(w.machine.observe,None,time.time())
+            w.notify()
+
+    def resume_monitoring(self):
+        self.maintenance_pause=False
+        for w in self.spaces.values():
+            w.boundary=time.time();w.last_fingerprint=None;w.wake.set()
+
     async def stop(self):
+        await self.lifecycle.stop()
         for unsub in self.listeners: unsub()
         jobs=[*self.workers.values(),self.maintenance,*self.tasks]
         # Request a graceful stop: executor operations must finish before closing SQLite.
@@ -109,6 +132,7 @@ class Worker(ArrivalMixin):
         self.boundary=time.time()
         self.arrival_context=None
         self.publish_lock=asyncio.Lock()
+        self.sample_lock=asyncio.Lock()
         self.capture_source="snapshot"
         self.capture_epoch=0
         self.capture_error=None
@@ -144,7 +168,11 @@ class Worker(ArrivalMixin):
         while not self.stopping:
             failed=False
             try:
-                if self.enabled: await self.sample()
+                if self.hub.maintenance_pause:
+                    pass
+                elif self.enabled:
+                    async with self.sample_lock:
+                        if not self.hub.maintenance_pause:await self.sample()
                 else:
                     self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
                     self.boundary=time.time()
@@ -162,7 +190,7 @@ class Worker(ArrivalMixin):
                 _LOG.debug("Parking observation failed: %s",self.error)
             delay=2 if self.machine.state in ("arrival_pending","departure_pending") else (self.hub.cfg["occupied_interval"] if self.machine.state=="occupied" else self.hub.cfg["trigger_interval"] if self.cfg.get("trigger") else self.hub.cfg["empty_interval"])
             if self.capture_source=="rtsp": delay=min(delay,2)
-            if failed or not self.available or not self.enabled: delay=30
+            if failed or not self.available or not self.enabled or self.hub.maintenance_pause: delay=30
             try: await asyncio.wait_for(self.wake.wait(),delay)
             except TimeoutError: pass
             self.wake.clear()
@@ -332,7 +360,7 @@ class Worker(ArrivalMixin):
         return {"visits_today":row["visits"],"last_departure":recent[0]["departure"] if recent else None,"last_vehicle":recent[0]["plate"] if recent else None,"last_duration":round((recent[0]["departure"]-recent[0]["arrival"])/60,1) if recent else None,"api_calls_today":usage["calls"],"monthly_cost":usage["cost"]/1e6}
 
     async def manual(self):
-        if not (self.enabled and self.available and self.current): return
+        if self.hub.maintenance_pause or not (self.enabled and self.available and self.current): return
         sid=self.current["id"]
         batch=candidates(list(self.frames),self.current["arrival"],time.time(),5)
         if not batch:return

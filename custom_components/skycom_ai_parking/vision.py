@@ -227,6 +227,21 @@ class RemoteVision(Vision):
                 continue
         raise RuntimeError("RTSP capture unavailable")
 
+    def health_details(self):
+        import json
+        from urllib.request import Request
+        headers={"Authorization":"Bearer "+self.token} if self.token else {}
+        for url in dict.fromkeys((self.url,*self.urls)):
+            try:
+                with self._open(Request(url+"/health",headers=headers),3) as resp:
+                    data=json.loads(resp.read(8192))
+                    if resp.status==200:
+                        self.url=url
+                        return {"ok":data.get("ok") is True,"version":data.get("version"),"protocol":data.get("protocol"),
+                                "slug":data.get("slug"),"streams":data.get("streams",0),"detector":data.get("detector")}
+            except Exception:pass
+        return {"ok":False}
+
     def healthy(self):
         from urllib.request import Request
         headers={"Authorization":"Bearer "+self.token} if self.token else {}

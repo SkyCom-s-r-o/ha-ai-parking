@@ -31,7 +31,26 @@ async def request(hass,connection,msg):
     if not hub: connection.send_error(msg["id"],"not_loaded","AI Parking is not loaded");return
     d=msg["data"]; action=msg["action"]; store=hub.store
     try:
-        if action=="status":
+        if action=="system_status":
+            result=await hub.lifecycle.status(bool(d.get("health")))
+        elif action=="system_config":
+            await hub.lifecycle.configure(d);result=True
+        elif action=="system_update":
+            if d.get("confirm") is not True:raise ValueError("Confirmation required")
+            result=await hub.lifecycle.begin(connection.context(msg),str(d.get("target","")))
+        elif action=="system_restart":
+            if d.get("confirm") is not True:raise ValueError("Confirmation required")
+            if hub.lifecycle.data["phase"]!="restart_required":raise ValueError("No pending restart")
+            hass.async_create_background_task(hub.lifecycle.restart(connection.context(msg)),"AI Parking HA restart");result=True
+        elif action=="system_restart_app":
+            if d.get("confirm") is not True:raise ValueError("Confirmation required")
+            await hub.lifecycle.restart_app(connection.context(msg));result=True
+        elif action=="system_verify":
+            result=await hub.lifecycle.verify()
+        elif action=="system_recover":
+            if d.get("confirm") is not True:raise ValueError("Confirmation required")
+            await hub.lifecycle.recover();result=True
+        elif action=="status":
             result={"spaces":[w.status() for w in hub.spaces.values()],"usage":await hub.run(store.totals,dt_util.now().date().isoformat()),"settings":{k:hub.cfg[k] for k in DEFAULTS},"credentials":{k:bool(hub.cfg.get(k)) for k in SECRET_KEYS},"ai_usage":await hub.run(store.usage_breakdown,dt_util.now().date().isoformat())}
         elif action=="history":
             result=await hub.run(store.history,d.get("space"),int(d.get("limit",100)),int(d.get("offset",0)),str(d.get("query",""))[:100])
@@ -82,6 +101,7 @@ async def request(hass,connection,msg):
             path=hub.root/"snapshots"/rows[0][key]
             result=base64.b64encode(await hub.run(path.read_bytes)).decode()
         elif action=="space_save":
+            if hub.maintenance_pause:raise ValueError("Finish maintenance first")
             cfg={"id":str(d.get("id") or uuid.uuid4()),"name":str(d["name"]).strip()[:80],"camera":str(d["camera"]),"trigger":d.get("trigger") or None,"roi":polygon(d["roi"]),"masks":[polygon(p) for p in d.get("masks",[])],"enabled":True}
             cfg["ocr_roi"]=polygon(d["ocr_roi"]) if d.get("ocr_roi") else None
             cfg["capture_stream"]=str(d.get("capture_stream","")).strip()
@@ -104,6 +124,7 @@ async def request(hass,connection,msg):
             hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,"spaces":[v.cfg for v in hub.spaces.values()]})
             w.wake.set();w.notify();result=True
         elif action=="settings":
+            if hub.maintenance_pause:raise ValueError("Finish maintenance first")
             values=profile_values(d)
             for k in DEFAULTS:
                 if k in PROFILE_DEFAULTS:continue

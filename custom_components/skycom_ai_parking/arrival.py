@@ -32,13 +32,13 @@ class ArrivalMixin:
         return rows[0] if rows else None
 
     async def active(self,sid,epoch=None):
-        if not self.enabled or self.stopping or (epoch is not None and epoch!=self.capture_epoch): return False
+        if getattr(self.hub,'maintenance_pause',False) or not self.enabled or self.stopping or (epoch is not None and epoch!=self.capture_epoch): return False
         row=await self.hub.run(self.hub.store.current,self.id)
         return bool(row and row["id"]==sid and (epoch is None or epoch==self.capture_epoch))
 
     async def publish_ready(self,ctx):
         async with self.publish_lock:
-            if self.arrival_context is not ctx or ctx["ready"] or self.stopping or not self.enabled:return
+            if self.arrival_context is not ctx or ctx["ready"] or self.stopping or not self.enabled or getattr(self.hub,"maintenance_pause",False):return
             row=await self.session_row(ctx["sid"])
             if not row:return
             ctx["ready"]=True;ctx["sent_plate"]=row.get("plate")

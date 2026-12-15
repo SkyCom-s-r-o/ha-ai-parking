@@ -10,6 +10,7 @@ import math
 import hmac
 import os
 import sys
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -57,7 +58,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized(): return
         if self.path == "/health":
-            self.reply(200 if ready.is_set() else 503, {"ok": ready.is_set()})
+            self.reply(200 if ready.is_set() else 503, {"ok": ready.is_set(),"version":"0.5.0","protocol":1,
+                "slug":socket.gethostname().replace("-","_"),"detector":vision.model,"streams":len(streams)})
         else:
             self.reply(404, {"error": "not_found"})
 

@@ -1,3 +1,4 @@
+VERSION = "0.5.0"
 from .ai_config import PROFILE_DEFAULTS, CONNECTION_DEFAULTS
 
 DOMAIN = "skycom_ai_parking"
