@@ -2,6 +2,7 @@
 import base64
 import csv
 import io
+import re
 import time
 import uuid
 try:
@@ -50,11 +51,12 @@ async def request(hass,connection,msg):
             await hub.run(store.identify,str(d["id"]),fields,True)
             for w in hub.spaces.values():
                 w.current=await hub.run(store.current,w.id);w.notify()
+                if w.current and w.current["id"]==str(d["id"]):await w.publish_plate(w.current["id"])
             result=True
         elif action=="delete":
             paths=await hub.run(store.delete,str(d["id"]));await hub.run(hub.remove_photos,paths);result=True
         elif action=="export":
-            buffer=io.StringIO(); fields=["id","space","plate","make","model","color","arrival","departure","duration_seconds","arrival_uncertain","departure_uncertain"]
+            buffer=io.StringIO(); fields=["id","space","plate","make","model","color","arrival","departure","duration_seconds","arrival_uncertain","departure_uncertain","confirmed_at","identified_at","arrival_photo_at"]
             writer=csv.DictWriter(buffer,fieldnames=fields,extrasaction="ignore");writer.writeheader()
             offset=0
             while True:
@@ -80,6 +82,10 @@ async def request(hass,connection,msg):
             result=base64.b64encode(await hub.run(path.read_bytes)).decode()
         elif action=="space_save":
             cfg={"id":str(d.get("id") or uuid.uuid4()),"name":str(d["name"]).strip()[:80],"camera":str(d["camera"]),"trigger":d.get("trigger") or None,"roi":polygon(d["roi"]),"masks":[polygon(p) for p in d.get("masks",[])],"enabled":True}
+            cfg["ocr_roi"]=polygon(d["ocr_roi"]) if d.get("ocr_roi") else None
+            cfg["capture_stream"]=str(d.get("capture_stream","")).strip()
+            if cfg["capture_stream"] and not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}",cfg["capture_stream"]):
+                raise ValueError("Invalid capture stream name")
             if not cfg["name"] or not cfg["camera"].startswith("camera.") or not hass.states.get(cfg["camera"]):raise ValueError("Invalid name or camera")
             if cfg["trigger"] and not cfg["trigger"].startswith("binary_sensor."):raise ValueError("Invalid trigger")
             spaces=[w.cfg for w in hub.spaces.values() if w.id!=cfg["id"]]+[cfg]
@@ -126,5 +132,8 @@ async def request(hass,connection,msg):
     except Exception as exc:
         connection.send_error(msg["id"],"request_failed",str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
 
+from .photo_view import ArrivalPhotoView
+
 def register(hass):
     websocket_api.async_register_command(hass,request)
+    hass.http.register_view(ArrivalPhotoView())

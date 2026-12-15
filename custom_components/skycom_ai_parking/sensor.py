@@ -29,6 +29,14 @@ class ParkingSensor(ParkingEntity,SensorEntity):
         if self.key!="status": return None
         w=self.worker
         changed=datetime.fromtimestamp(w.last_change,timezone.utc).isoformat() if w.last_change else None
-        return {"error":w.error,"camera":w.cfg["camera"],"camera_available":w.available,"enabled":w.enabled,
+        attrs={"error":w.error,"camera":w.cfg["camera"],"camera_available":w.available,"enabled":w.enabled,
                 "inference":"remote" if getattr(w.hub.vision,"url",None) else "local","last_frame_change":changed,
                 "last_event":(w.last_event or {}).get("type")}
+        def iso(t):
+            return datetime.fromtimestamp(t,timezone.utc).isoformat() if t else None
+        row=w.current or {}
+        attrs.update(capture_source=w.capture_source,capture_error=w.capture_error,
+                     last_frame_at=iso(w.last_frame_at),buffer_frames=len(w.evidence.frames),
+                     confirmed_at=iso(row.get("confirmed_at")),identified_at=iso(row.get("identified_at")),
+                     arrival_photo_at=iso(row.get("arrival_photo_at")))
+        return attrs

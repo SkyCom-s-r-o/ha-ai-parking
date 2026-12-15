@@ -17,12 +17,16 @@ async def main():
     from types import SimpleNamespace
     from custom_components.skycom_ai_parking.sensor import ParkingSensor
     worker=SimpleNamespace(id="example",name="Example",error=None,cfg={"camera":"camera.example"},
+                           current=None,capture_source="snapshot",capture_error=None,last_frame_at=None,
+                           evidence=SimpleNamespace(frames=[]),
                            available=True,enabled=True,last_change=0,last_event=None,
                            hub=SimpleNamespace(vision=SimpleNamespace(url="http://private-host:8099")))
     status=ParkingSensor(worker,"status","Status")
     attrs=status.extra_state_attributes
     assert attrs=={"error":None,"camera":"camera.example","camera_available":True,"enabled":True,
-                   "inference":"remote","last_frame_change":None,"last_event":None}
+                   "inference":"remote","last_frame_change":None,"last_event":None,
+                   "capture_source":"snapshot","capture_error":None,"last_frame_at":None,"buffer_frames":0,
+                   "confirmed_at":None,"identified_at":None,"arrival_photo_at":None}
     worker.last_change=1700000000
     worker.last_event={"type":"arrival","session_id":"private-session"}
     worker.error="Inference service unreachable"

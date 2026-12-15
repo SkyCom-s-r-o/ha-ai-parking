@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 (arrival evidence)
+
+- RAM-only 30-second bounded capture history, separate occupancy/OCR polygons, optional authenticated RTSP capture in the inference app (2–5 sampled frames/s). Existing snapshot mode remains supported.
+- Session-bound arrival OCR across up to ten distinct candidates, pre-arrival and post-arrival evidence, plate bounding-box quality scoring and cropped cloud fallback; no scheduled GPT calls while parked.
+- Additive SQLite timing migration and arrival photo selection; authenticated session-specific photo endpoint.
+- New arrival_ready and plate_identified events for notification automations with a stable per-session notification tag; retain legacy arrival events.
+- Capture, confirmation, identification and image timing diagnostics; example notification automation.
+
 ## 0.2.1 (status diagnostics)
 
 - Expose seven diagnostic attributes on the Status sensor: error, camera, camera_available, enabled, inference, last_frame_change, last_event. Report inference mode (`local` or `remote`) rather than exposing the configured service URL in entity state.

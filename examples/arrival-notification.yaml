@@ -1,0 +1,24 @@
+# Import into a new HA automation using Edit in YAML. Disable the previous
+# arrival push automation to avoid duplicate notifications. Change notify action.
+alias: AI Parking - arrival and plate update
+description: Notify once after arrival recognition or deadline; replace on late plate identification.
+triggers:
+  - trigger: event
+    event_type: skycom_ai_parking_arrival_ready
+  - trigger: event
+    event_type: skycom_ai_parking_plate_identified
+actions:
+  - variables:
+      ev: "{{ trigger.event.data }}"
+      arrival_text: "{{ as_timestamp(ev.arrival_at) | timestamp_custom('%H:%M:%S', true) }}"
+      photo_text: "{{ as_timestamp(ev.photo_at) | timestamp_custom('%H:%M:%S', true) if ev.photo_at else '—' }}"
+  - action: notify.mobile_app_example_phone
+    data:
+      title: "🚗 Príchod vozidla"
+      message: >-
+        EČV: {{ ev.plate or 'neznáme' }} · Príchod {{ arrival_text }} · Snímka {{ photo_text }}
+      data: >-
+        {{ dict(tag=ev.notification_tag, image=ev.photo_url ~ '?v=' ~ (ev.photo_at | string))
+           if ev.photo_url else dict(tag=ev.notification_tag) }}
+mode: queued
+max: 10
