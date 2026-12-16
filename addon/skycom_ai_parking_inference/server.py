@@ -18,9 +18,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from vision import Vision  # noqa: E402
-from stream_buffer import streams_from_options
+from stream_buffer import streams_from_options, DecoderDiagnostics
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 API_PROTOCOL = 1
 MAX_BODY = 8 * 1024 * 1024
 options_path=Path("/data/options.json")
@@ -28,6 +28,8 @@ options=json.loads(options_path.read_text()) if options_path.is_file() else {}
 TOKEN=str(options.get("token") or os.environ.get("INFERENCE_TOKEN",""))
 vision = Vision(os.environ.get("MODELS", "/models"), options.get("detector",os.environ.get("DETECTOR", "yolox_s.onnx")))
 vision.threshold = float(options.get("threshold",os.environ.get("THRESHOLD", "0.45")))
+vision.plate_tiling = bool(options.get("plate_tiling",False))
+decoder=DecoderDiagnostics()
 lock = threading.Lock()  # one inference at a time on small hosts
 ready = threading.Event()
 streams = {}
@@ -64,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
                 "slug":socket.gethostname().replace("-","_"),"detector":vision.model,"streams":len(streams)})
         elif self.path=="/streams":
             if not TOKEN:return self.reply(403,{"error":"capture_requires_token"})
-            self.reply(200,{"streams":[s.status() for s in streams.values()]})
+            self.reply(200,{"streams":[s.status() for s in streams.values()],"decoder":decoder.status(),"plate_tiling":vision.plate_tiling})
         else:
             self.reply(404, {"error": "not_found"})
 
@@ -144,6 +146,7 @@ if __name__ == "__main__":
         streams=streams_from_options(options) if TOKEN else {}
         if options.get("streams") and not TOKEN:
             print("RTSP streams disabled: configure inference token")
+        if streams: decoder.start()
         for stream in streams.values(): stream.start()
         print("AI Parking inference listening on :8099")
         ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()

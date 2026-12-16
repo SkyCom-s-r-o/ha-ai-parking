@@ -194,7 +194,7 @@ async def check_lifecycle():
                     for item in group:
                         if item["id"]==data["entity_id"]:item["installed"]="0.6.0";item["state"]="off"
         async def health(self):return {"ok":True,"protocol":PROTOCOL,"version":self.items["addon"][0]["installed"],"slug":slug}
-        async def wait_install(self,entity,target):pass
+        async def wait_install(self,entity,target,timeout=180):pass
         async def wait_health(self,target=None):assert (await self.health())["version"]==target
     for fail_backup,fail_addon,expected in [(False,False,"restart_required"),(True,False,"failed"),(False,True,"failed")]:
         l=FakeLifecycle();l.fail_backup=fail_backup;l.fail_addon=fail_addon;l.hub.maintenance_pause=True

@@ -9,6 +9,7 @@ class Vision:
         self.model=model
         self.detector=None
         self.alpr=None
+        self.plate_tiling=False
 
     def prepare(self, data, polygon, masks, crop=True):
         from PIL import Image, ImageDraw, ImageOps
@@ -86,6 +87,39 @@ class Vision:
         return self.vehicle(image,details=True)
 
     def read_plate_details(self,image):
+        direct=self._read_plate_once(image)
+        direct["method"]="direct"
+        w,h=image.size
+        if not self.plate_tiling or direct.get("bbox") or direct.get("ambiguous") or direct.get("plate") or max(w,h)<768:
+            return direct
+        # At most four overlapping tiles, only when direct detection found nothing.
+        # All input pixels are from the already masked OCR zone.
+        def spans(n):
+            return [(0,n)] if n<768 else [(0,int(n*.60)),(int(n*.40),n)]
+        found=[]
+        def ambiguous():
+            return {"plate":None,"confidence":None,"bbox":None,"ambiguous":True,"method":"tiled"}
+        def iou(a,b):
+            inter=max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+            return inter/max(1,(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-inter)
+        for x1,x2 in spans(w):
+            for y1,y2 in spans(h):
+                result=self._read_plate_once(image.crop((x1,y1,x2,y2)))
+                if result.get("ambiguous"):return ambiguous()
+                box=result.get("bbox")
+                if not box:continue
+                result={**result,"bbox":[box[0]+x1,box[1]+y1,box[2]+x1,box[3]+y1],"method":"tiled"}
+                found.append(result)
+        if not found:return {**direct,"method":"tiled"}
+        # Overlap duplicates must agree in both position and any readable text.
+        # Tiles from one frame never count as independent evidence.
+        for i,a in enumerate(found):
+            for b in found[i+1:]:
+                if iou(a["bbox"],b["bbox"])<.50:return ambiguous()
+                if a.get("plate") and b.get("plate") and a["plate"]!=b["plate"]:return ambiguous()
+        return max(found,key=lambda r:(bool(r.get("plate")),r.get("confidence") or 0,(r["bbox"][2]-r["bbox"][0])*(r["bbox"][3]-r["bbox"][1])))
+
+    def _read_plate_once(self,image):
         import numpy as np
         from fast_alpr import ALPR
         if self.alpr is None:
@@ -200,7 +234,7 @@ class RemoteVision(Vision):
         if box and not (0<=box[0]<box[2]<=image.width and 0<=box[1]<box[3]<=image.height):
             box=None
         return {"plate":plate if isinstance(plate,str) else None,"confidence":conf,"bbox":box,
-                "ambiguous":body.get("ambiguous") is True}
+                "ambiguous":body.get("ambiguous") is True,"method":"tiled" if body.get("method")=="tiled" else "direct"}
 
     def read_plate(self,image):
         d=self.read_plate_details(image)
@@ -249,7 +283,7 @@ class RemoteVision(Vision):
     def stream_status(self):
         import json
         from urllib.request import Request
-        if not self.token:return []
+        if not self.token:return {"streams":[],"decoder":None}
         for url in dict.fromkeys((self.url,*self.urls)):
             try:
                 request=Request(url+"/streams",headers={"Authorization":"Bearer "+self.token})
@@ -257,9 +291,9 @@ class RemoteVision(Vision):
                     data=json.loads(resp.read(65536))
                     if resp.status==200:
                         self.url=url
-                        return data.get("streams",[])
+                        return data if isinstance(data,dict) and isinstance(data.get("streams"),list) else {"streams":[],"decoder":None}
             except Exception:pass
-        return []
+        return {"streams":[],"decoder":None}
 
     def healthy(self):
         from urllib.request import Request

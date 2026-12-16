@@ -289,7 +289,7 @@ class Worker(ArrivalMixin):
                         self.error="Local OCR unavailable"
                     self.last_ocr=now
             elif present is False:
-                self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
+                self.frames.clear();self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
         if present:
             self.last_positive=jpeg
             self.last_positive_at=now
@@ -376,7 +376,7 @@ class Worker(ArrivalMixin):
 
     async def manual_locked(self):
         if self.hub.maintenance_pause or not (self.enabled and self.available and self.current): return
-        if self.arrival_busy() or self.machine.state!="occupied" or self.last_positive_at!=self.last_frame_at:return
+        if self.arrival_busy() or self.machine.state!="occupied" or not self.last_positive_at or time.time()-self.last_positive_at>30:return
         sid=self.current["id"]
         epoch=self.capture_epoch
         now=time.time()

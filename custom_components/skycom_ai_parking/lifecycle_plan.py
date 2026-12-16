@@ -39,6 +39,7 @@ def plan(integration,addon,running):
     # HACS branch/commit installs cannot reliably identify a tagged pair.
     if not all((iv,av,il,al,version(running))):return {"ok":False,"reason":"unknown_version"}
     target=max(iv,av,il,al)
+    if str(addon.get("slug","")).startswith("local_") and al<target:return {"ok":False,"reason":"local_addon_files_outdated","target":".".join(map(str,target))}
     if il!=target or al!=target:return {"ok":False,"reason":"different_versions"}
     if version(running)>target:return {"ok":False,"reason":"different_versions"}
     if iv!=version(running):return {"ok":False,"reason":"restart_required"}

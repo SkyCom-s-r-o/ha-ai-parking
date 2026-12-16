@@ -108,8 +108,8 @@ class Lifecycle:
     async def service(self,domain,name,data,context=None,response=False):
         return await self.hass.services.async_call(domain,name,data,blocking=True,context=context,return_response=response)
 
-    async def wait_install(self,entity,target):
-        for _ in range(90):
+    async def wait_install(self,entity,target,timeout=180):
+        for _ in range(max(1,timeout//2)):
             s=self.hass.states.get(entity)
             if s and s.state in ("on","off") and version(s.attributes.get("installed_version"))==version(target) and not s.attributes.get("in_progress"):return
             await asyncio.sleep(2)
@@ -160,7 +160,7 @@ class Lifecycle:
                     data={"entity_id":item["id"]}
                     if fresh["specific"]:data["version"]=fresh["latest"]
                     await self.service("update","install",data,context)
-                    await self.wait_install(item["id"],p["target"])
+                    await self.wait_install(item["id"],p["target"],1200 if role=="addon" and a["slug"].startswith("local_") else 180)
                 if role=="addon":
                     await self.mark("health")
                     await self.wait_health(p["target"])

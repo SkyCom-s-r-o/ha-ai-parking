@@ -1,6 +1,7 @@
 """Opt-in RTSP capture; compressed frames are bounded and RAM-only."""
 from collections import deque
 import os
+import sys
 import re
 import threading
 import time
@@ -9,6 +10,54 @@ from urllib.parse import urlsplit
 
 os.environ.setdefault("OPENCV_LOG_LEVEL","SILENT")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS","rtsp_transport;tcp")
+
+class DecoderDiagnostics:
+    """Process-wide native stderr counters, not a per-camera or per-frame metric.
+
+    Capture only categorized messages. Never retain or expose raw native output,
+    which can contain RTSP credentials. Keep Python stderr separate.
+    """
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.counts={"macroblock":0,"cabac":0,"nal":0,"other":0}
+        self.last={}
+        self.started=False
+
+    def record(self,line):
+        line=line.lower()
+        kind=("macroblock" if b"error while decoding mb" in line else
+              "cabac" if b"cabac" in line and (b"failed" in line or b"error" in line) else
+              "nal" if b"nal" in line and (b"error" in line or b"invalid" in line) else "other")
+        now=time.time()
+        with self.lock:
+            self.counts[kind]+=1
+            self.last[kind]=now
+            return kind,self.counts[kind],now
+
+    def status(self):
+        with self.lock:
+            return {"scope":"process","enabled":self.started,"counts":dict(self.counts),"last_at":dict(self.last)}
+
+    def start(self):
+        if self.started:return
+        original=os.dup(2)
+        reader,writer=os.pipe()
+        sys.stderr.flush()
+        sys.stderr=os.fdopen(os.dup(original),"w",buffering=1)
+        def drain():
+            with os.fdopen(reader,"rb") as pipe,os.fdopen(original,"wb",buffering=0) as out:
+                while True:
+                    line=pipe.readline(8192)
+                    if not line:break
+                    kind,n,at=self.record(line)
+                    if n==1 or n%100==0:
+                        stamp=datetime.fromtimestamp(at,timezone.utc).isoformat()
+                        out.write(f"{stamp} Native decoder/stderr {kind}: {n} messages\n".encode())
+        threading.Thread(target=drain,daemon=True,name="decoder-diagnostics").start()
+        os.dup2(writer,2)
+        os.close(writer)
+        self.started=True
+
 
 class Stream:
     def __init__(self, name, url, fps=2):
@@ -62,7 +111,7 @@ class Stream:
                     now=time.time()
                     if now-last<1/self.fps: continue
                     last=now
-                    ok,encoded=cv2.imencode(".jpg",raw,[cv2.IMWRITE_JPEG_QUALITY,90])
+                    ok,encoded=cv2.imencode(".jpg",raw,[cv2.IMWRITE_JPEG_QUALITY,95])
                     if ok: self.append(now,encoded.tobytes())
             except Exception:
                 self.event('capture_error') # Never log RTSP credentials.

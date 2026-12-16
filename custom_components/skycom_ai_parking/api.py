@@ -72,7 +72,7 @@ async def request(hass,connection,msg):
                     {"source_record":record["id"]},True)
         elif action=="debug_streams":
             async with hub.vision_lock:
-                result=await hub.run(hub.vision.stream_status) if hasattr(hub.vision,"stream_status") else []
+                result=await hub.run(hub.vision.stream_status) if hasattr(hub.vision,"stream_status") else {"streams":[],"decoder":None}
         elif action=="system_status":
             result=await hub.lifecycle.status(bool(d.get("health")))
         elif action=="system_config":

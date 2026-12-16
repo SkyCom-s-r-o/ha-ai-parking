@@ -117,5 +117,5 @@ def role_crop(item, detail, role, plate_padding=.30, plate_min_width=600):
                 scale=min(target/image.width,512/image.height)
                 if scale>1:image=image.resize((round(image.width*scale),round(image.height*scale)),Image.Resampling.LANCZOS)
         image.thumbnail((1600,1200) if role=="vehicle" else (1024,512))
-        out=BytesIO();image.save(out,format="JPEG",quality=95)
+        out=BytesIO();image.save(out,format="JPEG",quality=95,**({"subsampling":0} if role=="plate" else {}))
         return out.getvalue()
