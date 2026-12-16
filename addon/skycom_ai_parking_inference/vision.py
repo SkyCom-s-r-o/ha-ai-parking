@@ -242,6 +242,21 @@ class RemoteVision(Vision):
             except Exception:pass
         return {"ok":False}
 
+    def stream_status(self):
+        import json
+        from urllib.request import Request
+        if not self.token:return []
+        for url in dict.fromkeys((self.url,*self.urls)):
+            try:
+                request=Request(url+"/streams",headers={"Authorization":"Bearer "+self.token})
+                with self._open(request,3) as resp:
+                    data=json.loads(resp.read(65536))
+                    if resp.status==200:
+                        self.url=url
+                        return data.get("streams",[])
+            except Exception:pass
+        return []
+
     def healthy(self):
         from urllib.request import Request
         headers={"Authorization":"Bearer "+self.token} if self.token else {}

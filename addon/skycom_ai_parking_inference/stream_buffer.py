@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
 os.environ.setdefault("OPENCV_LOG_LEVEL","SILENT")
@@ -18,6 +19,28 @@ class Stream:
         self.frames=deque()
         self.total=0
         self.lock=threading.Lock()
+        self.events=deque(maxlen=50)
+        self.connected=False;self.connected_at=None;self.last_at=None
+        self.connections=0;self.read_errors=0;self.width=None;self.height=None
+
+    def event(self,kind):
+        at=time.time()
+        with self.lock:
+            self.events.append({"at":at,"event":kind})
+            if kind=="connected":
+                self.connected=True;self.connected_at=at;self.connections+=1
+            if kind in ("read_failed","open_failed","disconnected","capture_error"):
+                self.connected=False
+            if kind=="read_failed":self.read_errors+=1
+        print(datetime.fromtimestamp(at,timezone.utc).isoformat()+" RTSP "+self.name+" "+kind,flush=True)
+
+    def status(self):
+        with self.lock:
+            return {"name":self.name,"connected":self.connected,"connected_at":self.connected_at,
+                    "last_at":self.last_at,"connections":self.connections,"read_errors":self.read_errors,
+                    "width":self.width,"height":self.height,"fps":self.fps,"transport":"tcp",
+                    "buffer_frames":sum(1 for at,_ in self.frames if at>=time.time()-30),
+                    "events":list(self.events)}
 
     def start(self):
         threading.Thread(target=self.run,daemon=True,name="capture-"+self.name).start()
@@ -30,25 +53,29 @@ class Stream:
                 cap=cv2.VideoCapture(self.url,cv2.CAP_FFMPEG,
                     [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,5000,cv2.CAP_PROP_READ_TIMEOUT_MSEC,5000])
                 last=0
+                self.event('connected' if cap.isOpened() else 'open_failed')
                 while cap.isOpened():
                     ok,raw=cap.read()
-                    if not ok: break
+                    if not ok:
+                        self.event('read_failed');break
+                    with self.lock:self.height,self.width=raw.shape[:2]
                     now=time.time()
                     if now-last<1/self.fps: continue
                     last=now
                     ok,encoded=cv2.imencode(".jpg",raw,[cv2.IMWRITE_JPEG_QUALITY,90])
                     if ok: self.append(now,encoded.tobytes())
             except Exception:
-                pass # Never log RTSP credentials.
+                self.event('capture_error') # Never log RTSP credentials.
             finally:
                 if cap is not None: cap.release()
-                with self.lock:
-                    self.frames.clear();self.total=0
+                self.event('disconnected')
+                # Preserve recent evidence across short reconnects; age filtering remains mandatory.
             time.sleep(3)
 
     def append(self, at, jpeg):
         if len(jpeg)>4*1024*1024: return
         with self.lock:
+            self.last_at=at
             self.frames.append((at,jpeg));self.total+=len(jpeg)
             while self.frames and (self.frames[0][0]<at-30 or self.total>64*1024*1024 or len(self.frames)>160):
                 self.total-=len(self.frames.popleft()[1])

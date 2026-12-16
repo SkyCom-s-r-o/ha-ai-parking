@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from vision import Vision  # noqa: E402
 from stream_buffer import streams_from_options
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 API_PROTOCOL = 1
 MAX_BODY = 8 * 1024 * 1024
 options_path=Path("/data/options.json")
@@ -62,6 +62,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self.reply(200 if ready.is_set() else 503, {"ok": ready.is_set(),"version":VERSION,"protocol":API_PROTOCOL,
                 "slug":socket.gethostname().replace("-","_"),"detector":vision.model,"streams":len(streams)})
+        elif self.path=="/streams":
+            if not TOKEN:return self.reply(403,{"error":"capture_requires_token"})
+            self.reply(200,{"streams":[s.status() for s in streams.values()]})
         else:
             self.reply(404, {"error": "not_found"})
 
