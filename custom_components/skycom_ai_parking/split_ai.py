@@ -17,12 +17,15 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
     row=await worker.session_row(sid)
     if not row or row.get("source")=="manual":return
     # Retain exact profile snapshot and never send a frame after camera/profile changes.
-    async def call(jpeg,role,alternate=False):
+    async def call(jpeg,role,alternate=False,source=None,detail=None):
         if not jpeg:return None
         async with hub.ai_lock:
             if not await worker.active(sid,epoch) or worker.ai_config()!=cfg:return None
+            context={}
+            if getattr(hub.store,"debug_enabled",False) and source:
+                context["debug_context"]={"capture_at":source.at,**{k:v for k,v in (detail or {}).items() if k in ("bbox","confidence","plate")}}
             return await recognize_role(async_get_clientsession(hub.hass),hub.store,hub.run,cfg,sid,worker.id,
-                dt_util.now().date().isoformat(),reason,jpeg,role,alternate)
+                dt_util.now().date().isoformat(),reason,jpeg,role,alternate,**context)
     # Only use distinct, locally detected plate crops. An unsupported or ambiguous
     # detector must not cause the entire frame to be sent to a plate provider.
     strong={normalize(p) for _,(p,c) in readings if c is not None and c>=.90 and normalize(p)}
@@ -46,7 +49,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
             # If no independent evidence exists, keep unknown without spending money.
             if other or any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p) for f,(p,c) in readings):
                 primary=bool(role_config(cfg,"plate"))
-                result=await call(jpeg,"plate",not primary)
+                result=await call(jpeg,"plate",not primary,first,details.get(first.digest))
                 value=normalize((result or {}).get("plate"))
                 local_match=bool(value and strong=={value} and any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p)==value for f,(p,c) in readings))
                 if value and (not strong or value in strong):
@@ -57,7 +60,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
                         # session cap also includes all other provider/task calls.
                         _,second,second_jpeg=other
                         alternate=bool(role_config(cfg,"plate",True))
-                        verify=await call(second_jpeg,"plate",alternate)
+                        verify=await call(second_jpeg,"plate",alternate,second,details.get(second.digest))
                         if verify and normalize(verify.get("plate"))==value:
                             await worker.apply_identification(sid,value,None,"cloud_consensus",first,epoch)
                 elif strong and primary and role_config(cfg,"plate",True):
@@ -70,7 +73,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
                         second,second_jpeg=alternate_crops[0]
                     else:
                         second,second_jpeg=first,None
-                    verify=await call(second_jpeg,"plate",True)
+                    verify=await call(second_jpeg,"plate",True,second,details.get(second.digest))
                     value=normalize((verify or {}).get("plate"))
                     if value and strong=={value} and any(f.digest!=second.digest and abs(f.at-second.at)>=.25 and c is not None and c>=.90 and normalize(p)==value for f,(p,c) in readings):
                         await worker.apply_identification(sid,value,None,"cloud_consensus",second,epoch)
@@ -100,9 +103,9 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
         await debug_write(hub.store,hub.run,"debug_add",worker.id,sid,"vehicle_detection",{"capture_at":f.at,"bbox":detail.get("bbox"),"ambiguous":detail.get("ambiguous"),"status":"detected" if jpeg else "no_bbox"},f.jpeg)
         if not jpeg:continue
         alternate=not bool(role_config(cfg,"vehicle"))
-        result=await call(jpeg,"vehicle",alternate)
+        result=await call(jpeg,"vehicle",alternate,f,detail)
         if not result and not alternate and role_config(cfg,"vehicle",True):
-            result=await call(jpeg,"vehicle",True)
+            result=await call(jpeg,"vehicle",True,f,detail)
         if result and await worker.active(sid,epoch):
             row=await worker.session_row(sid)
             if row:

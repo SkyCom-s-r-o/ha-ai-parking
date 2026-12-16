@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Authenticated stream status endpoint with resolution, read failures, reconnect history and UTC timestamps. Preserve recent capture history across reconnects; no RTSP URLs in status.
+
 ## 0.5.0
 
 - Report running inference version, API protocol, Supervisor app identity, detector and stream count via the existing health endpoint.

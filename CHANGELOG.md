@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 (AI Debug Lab)
+
+- Opt-in admin-only diagnostic journal with exact masked request image, prompt, raw model output, parsed result, validation reason, tokens, latency and estimated cost.
+- Masked local OCR and vehicle detection frames with bounding boxes; decisions for missing crop, evidence, provider and budget. Existing strict plate parser and confirmation rules remain unchanged.
+- Replay split requests using configured primary or fallback provider; manual tests are metered and never modify parking sessions. Export one record as JSON with base64 image.
+- Default 24-hour retention, configurable 1–168 hours; 200 records / 32 MiB logical payload bound, clear on disable. Diagnostic data may remain in HA backups.
+- Timestamped RTSP connection/read events, actual decoded resolution and counters; preserve recent frames across short reconnects. OpenCV can conceal decoder errors, so read failure counters are not decoder-error counts.
+
 ## 0.5.0 (unified lifecycle)
 
 - System & updates panel with Slovak/English guide, version discovery, entity selection, health check, coordinated update, explicit HA restart, recovery and persistent operation journal.

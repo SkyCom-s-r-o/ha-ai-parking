@@ -57,3 +57,15 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(data[0][0],now-20)
         self.assertEqual(data[-1][0],now-1)
         self.assertEqual(s.between(now-30,now,1)[0][0],now-1)
+
+    def test_stream_diagnostic_counters_no_url(self):
+        import time
+        s=stream.Stream("parking","rtsp://user:secret@example.invalid/test",2)
+        s.event("connected")
+        s.append(time.time(),b"jpeg")
+        s.event("read_failed")
+        self.assertFalse(s.status()["connected"])
+        self.assertEqual(s.status()["read_errors"],1)
+        self.assertEqual(s.status()["connections"],1)
+        self.assertEqual(s.status()["buffer_frames"],1)
+        self.assertNotIn("secret",str(s.status()))

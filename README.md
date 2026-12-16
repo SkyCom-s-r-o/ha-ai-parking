@@ -1,6 +1,6 @@
 # AI Parking by SkyCom
 
-Experimental local-first parking monitoring for Home Assistant, v0.5.0. [Slovensky](README.sk.md).
+Experimental local-first parking monitoring for Home Assistant, v0.5.1. [Slovensky](README.sk.md).
 
 ## Installation on HA OS
 
@@ -37,3 +37,7 @@ See [arrival capture and RTSP configuration](docs/ARRIVAL_CAPTURE.md) and the [n
 ## Unified lifecycle
 
 Open **AI Parking → System** for the bilingual installation, update and recovery guide. Both components must first be installed as a matching v0.5.0 (or newer) pair. See [coordinated updates](docs/UNIFIED_UPDATES.md).
+
+## AI Debug Lab
+
+Enable the opt-in diagnostic journal in **AI Debug Lab**, then use Analyze on a parked vehicle. See [debug guide](docs/DEBUG_LAB.md).

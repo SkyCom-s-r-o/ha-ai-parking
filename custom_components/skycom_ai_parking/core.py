@@ -67,6 +67,7 @@ class Store(DebugStore):
             created REAL NOT NULL, meta TEXT NOT NULL, image BLOB NOT NULL)""")
         self.debug_enabled=False
         self.debug_hours=24
+        self.db.execute("PRAGMA secure_delete=ON")
         self.db.execute("PRAGMA user_version=4")
         self.db.commit()
 

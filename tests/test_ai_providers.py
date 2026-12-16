@@ -130,3 +130,39 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         row=self.store.rows("SELECT * FROM usage")[0]
         self.assertEqual(row["state"],"unknown_outcome")
         self.assertGreater(row["cost"],0)
+
+    async def test_debug_exact_image_and_raw_rejection(self):
+        import base64
+        self.store.debug_config(True,24)
+        c=Client(self.reply("BA12?XY"))
+        self.assertIsNone(await self.call(c))
+        rows=self.store.debug_list("a")
+        self.assertEqual(len(rows),1)
+        detail=self.store.debug_detail(rows[0]["id"])
+        self.assertEqual(base64.b64decode(detail["image"]),b"jpeg")
+        self.assertEqual(detail["meta"]["raw"],"BA12?XY")
+        self.assertEqual(detail["meta"]["validation"],"partial_plate")
+        self.assertEqual(detail["meta"]["cost"],32)
+        self.assertEqual(detail["meta"]["model"],"gemma4:31b")
+        self.assertNotIn("cloud-key",str(detail))
+        self.assertIsNone(self.store.current("a")["plate"])
+
+    async def test_debug_replay_is_metered_but_does_not_identify(self):
+        self.store.debug_config(True,24)
+        c=Client(self.reply())
+        result=await recognize_role(c,self.store,run,self.cfg,self.sid,"a","2026-12-15","manual",b"jpeg","plate",False,{"source_record":"test"},True)
+        self.assertEqual(result["parsed"],{"plate":"BA123XY"})
+        self.assertEqual(self.store.debug_detail(result["id"])["meta"]["source_record"],"test")
+        self.assertEqual(self.store.totals("2026-12-15")["month"],32)
+        self.assertIsNone(self.store.current("a")["plate"])
+
+    async def test_debug_disabled_and_secret_redacted(self):
+        c=Client(self.reply("cloud-key"))
+        await self.call(c)
+        self.assertEqual(self.store.debug_list(),[])
+        self.store.debug_config(True,24)
+        await self.call(c)
+        detail=self.store.debug_detail(self.store.debug_list()[0]["id"])
+        self.assertEqual(detail["meta"]["raw"],"[REDACTED]")
+        self.store.debug_config(False,24)
+        self.assertEqual(self.store.debug_list(),[])
