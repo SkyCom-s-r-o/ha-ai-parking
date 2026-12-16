@@ -43,6 +43,7 @@ class Hub:
 
     async def start(self):
         self.store=await self.run(Store,self.root/"parking.sqlite3")
+        await self.run(self.store.debug_config,self.cfg["debug_enabled"],self.cfg["debug_hours"])
         # Native ML wheels are unavailable on HA OS (musl); use the inference add-on there.
         await self.configure_vision()
 
@@ -106,7 +107,8 @@ class Hub:
                 if not self.maintenance_pause:
                     paths=await self.run(self.store.purge,time.time(),int(self.cfg["history_days"]),int(self.cfg["photo_days"]))
                     await self.run(self.remove_photos,paths)
-            await asyncio.sleep(3600)
+                    await self.run(self.store.debug_purge)
+            await asyncio.sleep(300)
 
     def remove_photos(self,paths):
         base=(self.root/"snapshots").resolve()

@@ -24,7 +24,9 @@ def consensus(results, threshold=.90):
     plate, count = counts.most_common(1)[0]
     return (plate, min(c for p, c in valid if p == plate)) if count >= 2 else (None, None)
 
-class Store:
+from .debug_store import DebugStore
+
+class Store(DebugStore):
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = RLock()
@@ -60,7 +62,12 @@ class Store:
         usage_cols={r[1] for r in self.db.execute("PRAGMA table_info(usage)")}
         for name,kind in (("provider","TEXT"),("task","TEXT"),("latency","REAL"),("valid","INTEGER")):
             if name not in usage_cols:self.db.execute("ALTER TABLE usage ADD COLUMN "+name+" "+kind)
-        self.db.execute("PRAGMA user_version=3")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS debug_records (
+            id TEXT PRIMARY KEY, space TEXT NOT NULL, session TEXT, kind TEXT NOT NULL,
+            created REAL NOT NULL, meta TEXT NOT NULL, image BLOB NOT NULL)""")
+        self.debug_enabled=False
+        self.debug_hours=24
+        self.db.execute("PRAGMA user_version=4")
         self.db.commit()
 
     def rows(self, sql, args=()):
@@ -179,6 +186,7 @@ class Store:
             row=self.rows("SELECT * FROM sessions WHERE id=? AND departure IS NOT NULL",(sid,))
             if not row:
                 return []
+            self.db.execute("DELETE FROM debug_records WHERE session=?",(sid,))
             self.db.execute("DELETE FROM audit WHERE session=?",(sid,))
             self.db.execute("UPDATE usage SET session=NULL WHERE session=?",(sid,))
             self.db.execute("DELETE FROM sessions WHERE id=?",(sid,))
