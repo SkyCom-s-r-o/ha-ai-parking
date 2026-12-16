@@ -3,8 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-spec=importlib.util.spec_from_file_location("parking_core",Path(__file__).parents[1]/"custom_components/skycom_ai_parking/core.py")
-core=importlib.util.module_from_spec(spec);spec.loader.exec_module(core)
+from custom_components.skycom_ai_parking import core
 
 class ParkingTests(unittest.TestCase):
     def setUp(self):
@@ -120,4 +119,4 @@ class ParkingTests(unittest.TestCase):
         self.store=core.Store(self.path)
         self.assertEqual(self.store.current("a")["id"],sid)
         self.assertIsNone(self.store.current("a")["confirmed_at"])
-        self.assertEqual(self.store.rows("PRAGMA user_version")[0]["user_version"],3)
+        self.assertEqual(self.store.rows("PRAGMA user_version")[0]["user_version"],4)

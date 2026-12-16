@@ -5,7 +5,7 @@ from io import BytesIO
 from .capture import candidates, frame as evidence_frame, plate_quality, cloud_crop
 from .core import consensus, normalize
 from .vision import RemoteVision
-from .cloud import recognize
+from .cloud import recognize, debug_write
 from .ai_config import profile
 from .split_ai import resolve_split
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -143,8 +143,10 @@ class ArrivalMixin:
                     result=await hub.run(read)
                 details[f.digest]=result
                 readings.append((f,(result.get("plate"),result.get("confidence"))))
+                await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"plate":result.get("plate"),"confidence":result.get("confidence"),"bbox":result.get("bbox"),"ambiguous":result.get("ambiguous"),"status":"detected" if result.get("bbox") else "no_bbox"},f.jpeg)
             except Exception:
                 self.error="Local OCR unavailable"
+                await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"status":"error","validation":"local_ocr_unavailable"},f.jpeg)
 
     async def identify_batch(self,sid,batch,reason,epoch):
         readings=[];details={}
@@ -164,14 +166,19 @@ class ArrivalMixin:
             if not await self.apply_identification(sid,plate,conf,"local",best,epoch):return
         # Conflicting strong local reads must not be resolved by guessing in cloud.
         strong={normalize(p) for _,(p,c) in readings if c is not None and c>=.90 and normalize(p)}
-        if len(strong)>1:return
+        if len(strong)>1:
+            await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"decision",{"role":"plate","status":"skipped","validation":"conflicting_local_reads"})
+            return
         row=await self.session_row(sid)
         if not row:return
         if cfg.get("ai_strategy")=="split":
             await resolve_split(self,sid,batch,readings,details,reason,epoch,cfg)
             return
         known=await hub.run(hub.store.rows,"SELECT plate FROM vehicles WHERE plate=?",(row["plate"],)) if row["plate"] else []
-        if cfg["mode"]=="local" or not (reason=="manual" or cfg["mode"]=="cloud" or not row["plate"] or (cfg["mode"]=="enhanced" and not known)):return
+        if cfg["mode"]=="local":
+            await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"decision",{"status":"skipped","validation":"local_mode"})
+            return
+        if not (reason=="manual" or cfg["mode"]=="cloud" or not row["plate"] or (cfg["mode"]=="enhanced" and not known)):return
         # Prefer actual OCR evidence over generic image quality. Never upsample an
         # uncertain string into a confirmed registration. Cloud uses masked OCR ROI.
         pool=[f for f in candidates(batch,min((f.at for f in batch),default=0),time.time(),10)

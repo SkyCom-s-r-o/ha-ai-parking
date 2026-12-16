@@ -13,6 +13,8 @@ from homeassistant.components import websocket_api, camera
 from homeassistant.util import dt as dt_util
 from .const import DOMAIN,DEFAULTS
 from .core import normalize
+from .cloud import recognize_role
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .ai_config import PROFILE_DEFAULTS,SECRET_KEYS,profile_values,validate_profile,profile,local_url
 
 def polygon(value):
@@ -32,11 +34,46 @@ async def request(hass,connection,msg):
     d=msg["data"]; action=msg["action"]; store=hub.store
     locked=False
     try:
-        if action in ("space_save","space_enable","settings","analyze","correct","delete","vehicle_save","vehicle_delete"):
+        if action in ("space_save","space_enable","settings","analyze","correct","delete","vehicle_save","vehicle_delete","debug_config","debug_clear","debug_replay"):
             await hub.mutation_lock.acquire()
             locked=True
             if hub.maintenance_pause:raise ValueError("Finish maintenance first")
-        if action=="system_status":
+        if action=="debug_list":
+            result=await hub.run(store.debug_list,d.get("space"))
+        elif action=="debug_detail":
+            result=await hub.run(store.debug_detail,str(d["id"]))
+            if not result:raise ValueError("Diagnostic record expired or missing")
+        elif action=="debug_config":
+            enabled=d.get("enabled");hours=int(d.get("hours",24))
+            if type(enabled) is not bool or not 1<=hours<=168:raise ValueError("Invalid debug settings")
+            await hub.run(store.debug_config,enabled,hours)
+            values={"debug_enabled":enabled,"debug_hours":hours}
+            hub.cfg.update(values)
+            hass.config_entries.async_update_entry(hub.entry,options={**hub.entry.options,**values})
+            result=True
+        elif action=="debug_clear":
+            if d.get("confirm") is not True:raise ValueError("Confirmation required")
+            await hub.run(store.debug_clear);result=True
+        elif action=="debug_replay":
+            if d.get("confirm") is not True or not store.debug_enabled:raise ValueError("Enable diagnostics and confirm first")
+            record=await hub.run(store.debug_detail,str(d["id"]))
+            if not record or record["kind"]!="request" or not record["image"]:raise ValueError("Request image unavailable")
+            role=record["meta"].get("role")
+            if role not in ("plate","vehicle"):raise ValueError("Replay supports split tasks only")
+            w=hub.spaces.get(record["space"])
+            if not w:raise ValueError("Camera no longer configured")
+            cfg=w.ai_config()
+            # Only configured primary/fallback routes, never arbitrary endpoint or price.
+            alternate=d.get("alternate") is True
+            async with hub.ai_lock:
+                if hub.maintenance_pause:raise ValueError("Finish maintenance first")
+                result=await recognize_role(async_get_clientsession(hass),store,hub.run,cfg,record["session"],w.id,
+                    dt_util.now().date().isoformat(),"manual",base64.b64decode(record["image"]),role,alternate,
+                    {"source_record":record["id"]},True)
+        elif action=="debug_streams":
+            async with hub.vision_lock:
+                result=await hub.run(hub.vision.stream_status) if hasattr(hub.vision,"stream_status") else []
+        elif action=="system_status":
             result=await hub.lifecycle.status(bool(d.get("health")))
         elif action=="system_config":
             await hub.lifecycle.configure(d);result=True
@@ -131,6 +168,7 @@ async def request(hass,connection,msg):
         elif action=="settings":
             if hub.maintenance_pause:raise ValueError("Finish maintenance first")
             values=profile_values(d)
+            if "debug_enabled" in d or "debug_hours" in d:raise ValueError("Use debug settings action")
             for k in DEFAULTS:
                 if k in PROFILE_DEFAULTS:continue
                 if k not in d:continue

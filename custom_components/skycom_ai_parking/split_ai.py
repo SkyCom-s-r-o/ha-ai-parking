@@ -3,13 +3,17 @@ import time
 from io import BytesIO
 from .capture import candidates,plate_quality,role_crop
 from .core import normalize
-from .cloud import recognize_role,role_config
+from .cloud import recognize_role,role_config,debug_write
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
     hub=worker.hub
-    if cfg["mode"]=="local" or not await worker.active(sid,epoch):return
+    async def decision(role,why):
+        await debug_write(hub.store,hub.run,"debug_add",worker.id,sid,"decision",{"role":role,"status":"skipped","validation":why})
+    if cfg["mode"]=="local":
+        await decision("plate","local_mode");return
+    if not await worker.active(sid,epoch):return
     row=await worker.session_row(sid)
     if not row or row.get("source")=="manual":return
     # Retain exact profile snapshot and never send a frame after camera/profile changes.
@@ -23,6 +27,8 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
     # detector must not cause the entire frame to be sent to a plate provider.
     strong={normalize(p) for _,(p,c) in readings if c is not None and c>=.90 and normalize(p)}
     if len(strong)>1:return
+    if not row["plate"] and not (role_config(cfg,"plate") or role_config(cfg,"plate",True)):
+        await decision("plate","provider_not_configured")
     if not row["plate"] and (role_config(cfg,"plate") or role_config(cfg,"plate",True)):
         pool=[]
         for f in candidates(batch,min((f.at for f in batch),default=0),time.time(),10):
@@ -31,9 +37,12 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
                 jpeg=await hub.run(role_crop,f,d,"plate")
                 if jpeg:pool.append((await hub.run(plate_quality,f,d),f,jpeg))
         pool.sort(key=lambda x:x[0],reverse=True)
+        if not pool:await decision("plate","no_plate_crop")
         if pool:
             _,first,jpeg=pool[0]
             other=next((x for x in pool[1:] if abs(x[1].at-first.at)>=.25 and x[2]!=jpeg),None)
+            if not other and not any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p) for f,(p,c) in readings):
+                await decision("plate","no_independent_evidence")
             # If no independent evidence exists, keep unknown without spending money.
             if other or any(f.digest!=first.digest and abs(f.at-first.at)>=.25 and c is not None and c>=.90 and normalize(p) for f,(p,c) in readings):
                 primary=bool(role_config(cfg,"plate"))
@@ -69,6 +78,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
     row=await worker.session_row(sid)
     if not row or row.get("source")=="manual":return
     # Eco mode is plate-only; enhanced/cloud enrich missing vehicle metadata.
+    if not row["plate"]:await decision("plate","plate_not_confirmed")
     if reason!="manual" and cfg["mode"]=="eco":return
     if all(row.get(k) for k in ("make","model","color","vehicle_type")):return
     if not role_config(cfg,"vehicle") and not role_config(cfg,"vehicle",True):return
@@ -87,6 +97,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
         except Exception:
             worker.error="Vehicle crop unavailable; update inference app"
             return
+        await debug_write(hub.store,hub.run,"debug_add",worker.id,sid,"vehicle_detection",{"capture_at":f.at,"bbox":detail.get("bbox"),"ambiguous":detail.get("ambiguous"),"status":"detected" if jpeg else "no_bbox"},f.jpeg)
         if not jpeg:continue
         alternate=not bool(role_config(cfg,"vehicle"))
         result=await call(jpeg,"vehicle",alternate)
