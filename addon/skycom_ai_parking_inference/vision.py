@@ -117,6 +117,10 @@ class Vision:
         buffer=BytesIO(); image.save(buffer,format="JPEG",quality=88)
         return buffer.getvalue()
 
+    def ocr_jpeg(self,image):
+        buffer=BytesIO(); image.save(buffer,format="JPEG",quality=95,subsampling=0)
+        return buffer.getvalue()
+
     def fingerprint(self,image):
         return hashlib.sha256(self.jpeg(image)).hexdigest()
 
@@ -155,7 +159,7 @@ class RemoteVision(Vision):
         from urllib.error import HTTPError, URLError
         headers={"Content-Type":"image/jpeg"}
         if self.token: headers["Authorization"]="Bearer "+self.token
-        data=self.jpeg(image)
+        data=self.ocr_jpeg(image) if path=="/plate" else self.jpeg(image)
         for url in dict.fromkeys((self.url,*self.urls)):
             request=Request(url+path,data=data,headers=headers,method="POST")
             try:

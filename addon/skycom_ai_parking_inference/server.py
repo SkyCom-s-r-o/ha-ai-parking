@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
             out=[];size=0
             for at,jpeg in stream.between(since,until,limit):
                 image=vision.prepare(jpeg,roi,masks,q.get("crop",True))
-                masked=vision.jpeg(image)
+                masked=vision.ocr_jpeg(image)
                 if len(masked)>4*1024*1024: continue
                 if size+len(masked)>12*1024*1024: break
                 out.append({"at":at,"jpeg":base64.b64encode(masked).decode("ascii")})

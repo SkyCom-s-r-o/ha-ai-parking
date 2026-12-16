@@ -88,7 +88,9 @@ def parse_with_reason(role,text):
             except ValueError:return None,"invalid_format"
         if not isinstance(text,str):return None,"invalid_format"
         if "?" in text:return None,"partial_plate"
-        if not re.fullmatch(r"[A-Za-z0-9]{3,12}",text):return None,"invalid_format"
+        # Only normalize a single bare plate, with bounded separators between
+        # alphanumeric groups. Never extract a plate from prose or partial OCR.
+        if not re.fullmatch(r"[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+){0,3}",text):return None,"invalid_format"
         plate=normalize(text)
         if not plate or not any(c.isdigit() for c in plate) or not any(c.isalpha() for c in plate):return None,"invalid_plate"
         return {"plate":plate},"parsed"

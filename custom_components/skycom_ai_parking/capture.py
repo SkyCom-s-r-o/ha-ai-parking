@@ -96,7 +96,7 @@ def cloud_crop(item, detail):
         return out.getvalue()
 
 
-def role_crop(item, detail, role):
+def role_crop(item, detail, role, plate_padding=.30, plate_min_width=600):
     """Only send a valid detected object, never the full frame as a fallback."""
     from PIL import Image
     if detail.get("ambiguous") or not detail.get("bbox"):return None
@@ -105,12 +105,17 @@ def role_crop(item, detail, role):
         if len(box)!=4:return None
         x1,y1,x2,y2=box
         if not (0<=x1<x2<=image.width and 0<=y1<y2<=image.height):return None
-        # Tight plate crop removes overlays and background. A small margin retains
-        # characters near a detection edge. No generative enhancement/upscaling.
-        padding=.10 if role=="plate" else .05
+        # The source is already masked. Retain plate-edge context without sending
+        # the full frame. Deterministic interpolation does not recover new detail.
+        padding=max(0,min(.50,float(plate_padding))) if role=="plate" else .05
         dx,dy=(x2-x1)*padding,(y2-y1)*padding
         image=image.crop((max(0,int(x1-dx)),max(0,int(y1-dy)),min(image.width,int(x2+dx)),min(image.height,int(y2+dy))))
         if role=="plate" and (image.width<12 or image.height<5):return None
+        if role=="plate":
+            target=max(0,min(1024,int(plate_min_width)))
+            if target>image.width:
+                scale=min(target/image.width,512/image.height)
+                if scale>1:image=image.resize((round(image.width*scale),round(image.height*scale)),Image.Resampling.LANCZOS)
         image.thumbnail((1600,1200) if role=="vehicle" else (1024,512))
         out=BytesIO();image.save(out,format="JPEG",quality=95)
         return out.getvalue()

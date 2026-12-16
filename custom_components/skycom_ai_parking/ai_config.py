@@ -10,6 +10,7 @@ PROFILE_DEFAULTS={
     "vehicle_input_price":.14,"vehicle_output_price":.40,
     "plate_provider":"ollama_cloud","plate_model":"gemma4:31b",
     "plate_input_price":.14,"plate_output_price":.40,
+    "plate_padding":.30,"plate_min_width":600,
     "fallback_provider":"off","fallback_model":"gemma4:31b",
     "fallback_input_price":.14,"fallback_output_price":.40,
 }
@@ -33,6 +34,13 @@ def profile_values(data):
         elif k.endswith("_model"):
             v=str(v).strip()
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,149}",v):raise ValueError("Invalid model")
+        elif k=="plate_padding":
+            v=float(v)
+            if not math.isfinite(v) or not 0<=v<=.50:raise ValueError("Plate padding must be 0–0.5")
+        elif k=="plate_min_width":
+            v=float(v)
+            if not math.isfinite(v) or not v.is_integer() or not 0<=v<=1024:raise ValueError("Plate width must be 0–1024 pixels")
+            v=int(v)
         else:
             v=float(v)
             if not math.isfinite(v) or not 0<=v<=10000:raise ValueError("Invalid AI token price")

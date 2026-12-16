@@ -119,7 +119,8 @@ class ArrivalMixin:
                 batch+=self.evidence.between(ctx["lower"],end)+await self.collect_stream(ctx,end)
                 remaining=candidates([f for f in batch if f.digest not in seen and all(abs(f.at-old.at)>=.25 for old,_ in readings)],ctx["lower"],end,max(0,10-len(seen)))
                 await self.read_batch(sid,remaining,readings,seen,details,ctx["epoch"])
-            await self.resolve_batch(sid,batch,readings,details,"arrival",ctx["expected"],ctx["epoch"])
+            vehicle_frames=ctx.get("vehicle_frames",[])+list(self.frames)
+            await self.resolve_batch(sid,batch,readings,details,"arrival",ctx["expected"],ctx["epoch"],vehicle_frames=vehicle_frames)
         except Exception:
             if await self.active(sid,ctx["epoch"]):self.error="Arrival identification unavailable"
         finally:
@@ -148,12 +149,12 @@ class ArrivalMixin:
                 self.error="Local OCR unavailable"
                 await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"status":"error","validation":"local_ocr_unavailable"},f.jpeg)
 
-    async def identify_batch(self,sid,batch,reason,epoch):
+    async def identify_batch(self,sid,batch,reason,epoch,vehicle_frames=None):
         readings=[];details={}
         await self.read_batch(sid,batch,readings,set(),details,epoch)
-        await self.resolve_batch(sid,batch,readings,details,reason,None,epoch)
+        await self.resolve_batch(sid,batch,readings,details,reason,None,epoch,vehicle_frames=vehicle_frames)
 
-    async def resolve_batch(self,sid,batch,readings,details,reason,expected,epoch):
+    async def resolve_batch(self,sid,batch,readings,details,reason,expected,epoch,vehicle_frames=None):
         hub=self.hub
         cfg=self.ai_config()
         if not await self.active(sid,epoch):return
@@ -172,7 +173,7 @@ class ArrivalMixin:
         row=await self.session_row(sid)
         if not row:return
         if cfg.get("ai_strategy")=="split":
-            await resolve_split(self,sid,batch,readings,details,reason,epoch,cfg)
+            await resolve_split(self,sid,batch,readings,details,reason,epoch,cfg,vehicle_frames=vehicle_frames)
             return
         known=await hub.run(hub.store.rows,"SELECT plate FROM vehicles WHERE plate=?",(row["plate"],)) if row["plate"] else []
         if cfg["mode"]=="local":

@@ -46,7 +46,9 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(local_url("http://localhost:11434/"),"http://localhost:11434")
     def test_strict_role_parsing(self):
         self.assertEqual(parse_role("plate","BA123XY"),{"plate":"BA123XY"})
-        for value in ("BA12?XY","Timestamp 123","BA123XY\nother","null","?","12345678"):
+        for value in ("BA 123 XY","BA-123XY",'"BA 123XY"'):
+            self.assertEqual(parse_role("plate",value),{"plate":"BA123XY"})
+        for value in ("BA12?XY","Timestamp 123","BA123XY\nother","null","?","12345678","Plate: BA123XY","BA123XY.","BA123XY or TT123XY"):
             self.assertIsNone(parse_role("plate",value))
         self.assertEqual(parse_role("vehicle",'{"make":"Test","body_type":"sedan","plate":"BA123XY","model":null}'),{"make":"Test","vehicle_type":"sedan"})
         self.assertIsNone(parse_role("vehicle",'{"model":"unknown"}'))
@@ -57,8 +59,12 @@ class ProfileTests(unittest.TestCase):
         f=frame(time.time(),b.getvalue())
         for d in ({},{"bbox":[220,150,420,210],"ambiguous":True},{"bbox":[-1,0,9,10]}):
             self.assertIsNone(role_crop(f,d,"plate"))
-        crop=role_crop(f,{"bbox":[220,150,420,210]},"plate")
+        crop=role_crop(f,{"bbox":[220,150,420,210]},"plate",.10,0)
         with Image.open(BytesIO(crop)) as out:self.assertEqual(out.size,(240,72))
+        crop=role_crop(f,{"bbox":[220,150,420,210]},"plate")
+        with Image.open(BytesIO(crop)) as out:self.assertEqual(out.width,600)
+        for values in ({"plate_padding":.6},{"plate_min_width":1025},{"plate_min_width":1.5}):
+            with self.assertRaises(ValueError):profile_values(values)
     def test_off_does_not_use_fallback(self):
         cfg=profile(DEFAULTS,{"vehicle_provider":"off","fallback_provider":"ollama_cloud"})
         cfg["ollama_cloud_key"]="key"

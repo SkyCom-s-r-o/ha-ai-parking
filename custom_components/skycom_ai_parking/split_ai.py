@@ -7,8 +7,10 @@ from .cloud import recognize_role,role_config,debug_write
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
+async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg,vehicle_frames=None):
     hub=worker.hub
+    # Freeze full vehicle ROI candidates before awaiting local or cloud OCR.
+    vehicle_frames=list(worker.frames) if vehicle_frames is None else list(vehicle_frames)
     async def decision(role,why):
         await debug_write(hub.store,hub.run,"debug_add",worker.id,sid,"decision",{"role":role,"status":"skipped","validation":why})
     if cfg["mode"]=="local":
@@ -37,7 +39,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
         for f in candidates(batch,min((f.at for f in batch),default=0),time.time(),10):
             d=details.get(f.digest,{})
             if d.get("bbox") and not d.get("ambiguous"):
-                jpeg=await hub.run(role_crop,f,d,"plate")
+                jpeg=await hub.run(role_crop,f,d,"plate",cfg.get("plate_padding",.30),cfg.get("plate_min_width",600))
                 if jpeg:pool.append((await hub.run(plate_quality,f,d),f,jpeg))
         pool.sort(key=lambda x:x[0],reverse=True)
         if not pool:await decision("plate","no_plate_crop")
@@ -87,7 +89,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg):
     if not role_config(cfg,"vehicle") and not role_config(cfg,"vehicle",True):return
     # Do not use a previous vehicle's approach images for the make/model.
     end=(row.get("confirmed_at") or time.time())+15 if reason!="manual" else time.time()
-    frames=candidates(list(worker.frames),row["arrival"],end,5)
+    frames=candidates(vehicle_frames,row["arrival"],end,5)
     for f in frames:
         if not await worker.active(sid,epoch):return
         def detect():

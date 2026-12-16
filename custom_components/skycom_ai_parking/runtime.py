@@ -78,7 +78,7 @@ class Hub:
             async with w.sample_lock:pass
         await asyncio.gather(*list(self.tasks),return_exceptions=True)
         for w in self.spaces.values():
-            w.evidence.clear();w.frames.clear();w.plates.clear();w.plate_samples.clear()
+            w.evidence.clear();w.frames.clear();w.parked_ocr.clear();w.plates.clear();w.plate_samples.clear()
             await self.run(w.machine.observe,None,time.time())
             w.notify()
         await self.run(self.store.checkpoint)
@@ -134,7 +134,7 @@ class Worker(ArrivalMixin):
         self.enabled=cfg.get("enabled",True); self.stopping=False
         self.wake=asyncio.Event(); self.listeners=set()
         self.current=None; self.available=False; self.error=None
-        self.frames=deque(maxlen=5); self.plates=deque(maxlen=4)
+        self.frames=deque(maxlen=5); self.parked_ocr=Buffer(); self.plates=deque(maxlen=4)
         self.evidence=Buffer()
         self.boundary=time.time()
         self.arrival_context=None
@@ -181,7 +181,7 @@ class Worker(ArrivalMixin):
                     async with self.sample_lock:
                         if not self.hub.maintenance_pause:await self.sample()
                 else:
-                    self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
+                    self.evidence.clear();self.frames.clear();self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
                     self.boundary=time.time()
                     self.capture_epoch+=1
                     await self.hub.run(self.machine.observe,None,time.time())
@@ -189,7 +189,7 @@ class Worker(ArrivalMixin):
             except Exception as exc:
                 self.error=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
                 failed=True
-                self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
+                self.evidence.clear();self.frames.clear();self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
                 self.boundary=time.time()
                 self.capture_epoch+=1
                 await self.hub.run(self.machine.observe,None,time.time())
@@ -234,7 +234,7 @@ class Worker(ArrivalMixin):
         if previous_source!=self.capture_source:
             self.capture_epoch+=1
             self.boundary=now
-            self.evidence.clear();self.plates.clear();self.plate_samples.clear()
+            self.evidence.clear();self.frames.clear();self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
         self.available=True
         if self.last_frame_at is not None and now<=self.last_frame_at:
             return
@@ -245,7 +245,7 @@ class Worker(ArrivalMixin):
             # Full snapshot digest includes camera overlays outside the occupancy crop.
             fingerprint=await hub.run(lambda:hashlib.sha256(raw).hexdigest())
             # Buffer the OCR zone even if occupancy ROI has not yet changed.
-            ocr_jpeg=await hub.run(hub.vision.jpeg,ocr_image)
+            ocr_jpeg=await hub.run(hub.vision.ocr_jpeg,ocr_image)
             candidate=await hub.run(evidence_frame,now,ocr_jpeg)
             self.evidence.append(candidate)
             if fingerprint==self.last_fingerprint:
@@ -275,20 +275,21 @@ class Worker(ArrivalMixin):
             if present:
                 parked=await hub.run(evidence_frame,now,jpeg)
                 self.frames.append(parked)
+                self.parked_ocr.append(candidate)
                 # Arrival OCR is decoupled from occupancy confirmation. Periodic LOCAL
                 # OCR remains available for late identification/replacement, never GPT.
                 if self.current and not self.arrival_busy() and (self.ai_config()["mode"]!="cloud" or self.ai_config().get("ai_strategy")=="split") and (now-self.last_ocr>=10 or (self.machine.pending and self.machine.pending[0]=="replacement")):
                     try:
-                        reading=await hub.run(hub.vision.read_plate,image)
-                        if all(f.digest!=parked.digest for f,_ in self.plate_samples):
-                            self.plate_samples.append((parked,reading))
+                        reading=await hub.run(hub.vision.read_plate,ocr_image)
+                        if all(f.digest!=candidate.digest for f,_ in self.plate_samples):
+                            self.plate_samples.append((candidate,reading))
                         self.plates=deque((v for _,v in self.plate_samples),maxlen=4)
                         plate,_=consensus(self.plates)
                     except Exception:
                         self.error="Local OCR unavailable"
                     self.last_ocr=now
             elif present is False:
-                self.plates.clear();self.plate_samples.clear()
+                self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
         if present:
             self.last_positive=jpeg
             self.last_positive_at=now
@@ -325,7 +326,8 @@ class Worker(ArrivalMixin):
                     initial=[candidate]
                 self.arrival_context={"sid":sid,"first":first,"confirmed":confirmed,"lower":lower,
                     "capture_at":now,"capture_source":self.capture_source,"expected":row["plate"],
-                    "ready":False,"sent_plate":None,"busy":True,"epoch":self.capture_epoch}
+                    "ready":False,"sent_plate":None,"busy":True,"epoch":self.capture_epoch,
+                    "vehicle_frames":[parked] if action=="replacement" else list(self.frames)}
                 ctx=self.arrival_context
                 self.last_event={"type":action,"session_id":sid,"at":confirmed}
                 self.notify()
@@ -339,13 +341,14 @@ class Worker(ArrivalMixin):
                 hub.hass.bus.async_fire("skycom_ai_parking_"+action,{"space_id":self.id,"session_id":sid})
             if action in ("departure","replacement"):
                 self.boundary=now
-                self.evidence.clear();self.frames.clear();self.plates.clear();self.plate_samples.clear()
+                self.evidence.clear();self.frames.clear();self.parked_ocr.clear();self.plates.clear();self.plate_samples.clear()
                 if action=="departure":
                     self.last_positive=None
                     self.capture_epoch+=1
                 else:
                     self.evidence.append(candidate)
                     self.frames.append(parked)
+                    self.parked_ocr.append(candidate)
         self.current=await hub.run(hub.store.current,self.id)
         if present and plate and self.current and not self.current["plate"]:
             value,confidence=consensus(self.plates)
@@ -373,7 +376,18 @@ class Worker(ArrivalMixin):
 
     async def manual_locked(self):
         if self.hub.maintenance_pause or not (self.enabled and self.available and self.current): return
+        if self.arrival_busy() or self.machine.state!="occupied" or self.last_positive_at!=self.last_frame_at:return
         sid=self.current["id"]
-        batch=candidates(list(self.frames),self.current["arrival"],time.time(),5)
+        epoch=self.capture_epoch
+        now=time.time()
+        lower=max(self.current["arrival"],self.boundary,now-30)
+        vehicle_frames=candidates(list(self.frames),lower,now,5)
+        batch=self.parked_ocr.between(lower,now)
+        # RTSP samples are already masked/cropped by inference. Fetch only during
+        # a confirmed occupied visit and within the current capture epoch.
+        if self.capture_source=="rtsp" and isinstance(self.hub.vision,RemoteVision):
+            extra=await self.collect_stream({"epoch":epoch,"capture_source":"rtsp","lower":max(lower,self.last_positive_at-5)},min(now,self.last_positive_at))
+            batch+=extra
+        batch=candidates(batch,lower,now,5)
         if not batch:return
-        await self.identify_batch(sid,batch,"manual",self.capture_epoch)
+        await self.identify_batch(sid,batch,"manual",epoch,vehicle_frames=vehicle_frames)
