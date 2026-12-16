@@ -154,7 +154,7 @@ async def recognize_role(client,store,executor,cfg,sid,space,day,reason,jpeg,rol
                  "options":{"temperature":0,"num_predict":cap}}
         if provider=="ollama_local":payload["options"]["num_ctx"]=cfg.get("ollama_context",16384)
     meta={"role":role,"provider":provider,"model":model,"reason":reason,"prompt":prompt,"status":"pending","alternate":alternate}
-    if debug_context:meta.update({k:v for k,v in debug_context.items() if k in ("capture_at","bbox","confidence","plate","source_record")})
+    if debug_context:meta.update({k:v for k,v in debug_context.items() if k in ("capture_at","bbox","confidence","plate","method","source_record")})
     await debug_write(store,executor,"debug_add",space,sid,"request",meta,jpeg,rid)
     started=time.monotonic()
     inp=out=None;cost=None;text=None;http_status=None;done_reason=None

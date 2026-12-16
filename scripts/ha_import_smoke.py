@@ -41,6 +41,7 @@ async def main():
     assert ParkingSensor(worker,"plate","License plate").extra_state_attributes is None
     await check_arrival_pipeline()
     await check_split_pipeline()
+    await check_ocr_zones()
     await check_lifecycle()
     print("HA config flow, runtime imports, status diagnostics and arrival pipeline OK")
 
@@ -165,6 +166,55 @@ async def check_split_pipeline():
             sid=session("d");sent.clear()
             await w.resolve_batch(sid,[a,b],[(a,(None,None)),(b,(None,None))],{},"arrival",None,1)
             assert sent==["vehicle"] and store.current("d")["plate"] is None
+        store.close()
+
+async def check_ocr_zones():
+    """Exercise actual periodic and manual worker paths, not just crop helpers."""
+    import tempfile,time
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import Image,ImageDraw
+    from custom_components.skycom_ai_parking.runtime import Worker
+    from custom_components.skycom_ai_parking.vision import Vision
+    from custom_components.skycom_ai_parking.const import DEFAULTS
+    from custom_components.skycom_ai_parking.core import Store
+    async def run(fn,*args):
+        return await asyncio.to_thread(fn,*args)
+    with tempfile.TemporaryDirectory() as tmp:
+        store=Store(Path(tmp)/"db")
+        store.transition("a",time.time()-60,"arrival")
+        calls=[]
+        class LocalVision(Vision):
+            def visual_signature(self,image):return None
+            def vehicle(self,image):calls.append(("vehicle",image.size));return True
+            def read_plate(self,image):calls.append(("plate",image.size));return None,None
+        vision=LocalVision(tmp)
+        hub=SimpleNamespace(store=store,cfg=dict(DEFAULTS),vision=vision,run=run,vision_lock=asyncio.Lock(),maintenance_pause=False)
+        roi=[[0,0],[1,0],[1,1],[0,1]]
+        ocr=[[.25,.25],[.75,.25],[.75,.75],[.25,.75]]
+        masks=[[[.3,.3],[.4,.3],[.4,.4],[.3,.4]]]
+        w=Worker(hub,{"id":"a","name":"Example","camera":"camera.example","roi":roi,"ocr_roi":ocr,"masks":masks})
+        w.current=store.current("a")
+        im=Image.new("RGB",(800,400),"white")
+        ImageDraw.Draw(im).rectangle((220,120,540,260),fill="black")
+        b=BytesIO();im.save(b,format="JPEG");raw=b.getvalue()
+        expected=vision.prepare(raw,ocr,masks)
+        w.acquire=AsyncMock(return_value=(time.time(),raw))
+        await w.sample()
+        assert calls==[("vehicle",(800,400)),("plate",expected.size)],calls
+        assert w.machine.state=="occupied"
+        assert w.plate_samples[0][0].digest==w.parked_ocr.frames[0].digest
+        w.identify_batch=AsyncMock()
+        await w.manual()
+        args=w.identify_batch.call_args.args
+        kwargs=w.identify_batch.call_args.kwargs
+        assert args[0]==w.current["id"] and args[2]=="manual"
+        with Image.open(BytesIO(args[1][0].jpeg)) as plate:
+            assert plate.size==expected.size
+            assert max(plate.getpixel((55,30)))<10
+        with Image.open(BytesIO(kwargs["vehicle_frames"][0].jpeg)) as vehicle:
+            assert vehicle.size==(800,400)
         store.close()
 
 async def check_lifecycle():

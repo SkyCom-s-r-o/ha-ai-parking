@@ -52,7 +52,8 @@ class DecoderDiagnostics:
                     kind,n,at=self.record(line)
                     if n==1 or n%100==0:
                         stamp=datetime.fromtimestamp(at,timezone.utc).isoformat()
-                        out.write(f"{stamp} Native decoder/stderr {kind}: {n} messages\n".encode())
+                        try:out.write(f"{stamp} Native decoder/stderr {kind}: {n} messages\n".encode())
+                        except OSError:pass
         threading.Thread(target=drain,daemon=True,name="decoder-diagnostics").start()
         os.dup2(writer,2)
         os.close(writer)

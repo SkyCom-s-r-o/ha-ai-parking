@@ -31,6 +31,10 @@ class LifecyclePlanTests(unittest.TestCase):
         for i,a,r,reason in cases:
             with self.subTest(reason=reason):
                 self.assertEqual(plan(i,a,r),{"ok":False,"reason":reason})
+    def test_local_addon_source_outdated(self):
+        self.assertEqual(plan(entity("0.5.1","0.5.2"),entity("0.5.1","0.5.1",slug="local_skycom_ai_parking_inference"),"0.5.1"),
+                         {"ok":False,"reason":"local_addon_files_outdated","target":"0.5.2"})
+        self.assertTrue(plan(entity("0.5.1","0.5.2"),entity("0.5.1","0.5.2",slug="local_skycom_ai_parking_inference"),"0.5.1")["ok"])
     def test_entity_identity(self):
         self.assertTrue(integration_match("hacs","1496286874",{}))
         self.assertTrue(integration_match("marketplace","other",{"release_url":"https://github.com/SkyCom-s-r-o/ha-ai-parking/releases/tag/v0.5.0"}))

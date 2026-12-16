@@ -25,7 +25,7 @@ async def resolve_split(worker,sid,batch,readings,details,reason,epoch,cfg,vehic
             if not await worker.active(sid,epoch) or worker.ai_config()!=cfg:return None
             context={}
             if getattr(hub.store,"debug_enabled",False) and source:
-                context["debug_context"]={"capture_at":source.at,**{k:v for k,v in (detail or {}).items() if k in ("bbox","confidence","plate")}}
+                context["debug_context"]={"capture_at":source.at,**{k:v for k,v in (detail or {}).items() if k in ("bbox","confidence","plate","method")}}
             return await recognize_role(async_get_clientsession(hub.hass),hub.store,hub.run,cfg,sid,worker.id,
                 dt_util.now().date().isoformat(),reason,jpeg,role,alternate,**context)
     # Only use distinct, locally detected plate crops. An unsupported or ambiguous

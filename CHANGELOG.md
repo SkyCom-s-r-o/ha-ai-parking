@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 (OCR Pipeline Fix)
+
+- Use the dedicated masked OCR zone for manual and periodic local OCR as well as arrival recognition; keep independent occupancy/vehicle frames. Freeze the arrival vehicle candidates across OCR work.
+- Configurable per-camera/inherited plate padding (30% per side by default), optional Lanczos enlargement to 600 px width, 95-quality OCR JPEGs and conservative normalization of common spaced/hyphenated plate formats. Independent confirmation and cloud budgets are unchanged.
+- Opt-in local tiled plate detection for wide OCR zones; overlapping tiles remain one frame, ambiguous detections stay unknown.
+- Show RTSP RAM frame count and process-wide native decoder message counters, with timestamps and without raw RTSP stderr.
+- Clear guidance for stale local add-on sources and 20-minute local-install version confirmation allowance.
+
 ## 0.5.1 (AI Debug Lab)
 
 - Opt-in admin-only diagnostic journal with exact masked request image, prompt, raw model output, parsed result, validation reason, tokens, latency and estimated cost.

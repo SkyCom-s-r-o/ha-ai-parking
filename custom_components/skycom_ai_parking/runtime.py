@@ -16,7 +16,7 @@ from .core import Store, Machine, consensus, normalize
 from .capture import Buffer, frame as evidence_frame, candidates
 from .arrival import ArrivalMixin
 from .vision import Vision, RemoteVision, local_runtime_available
-from .cloud import recognize
+from .cloud import recognize, debug_write
 from .lifecycle import Lifecycle
 
 _LOG=logging.getLogger(__name__)
@@ -134,7 +134,7 @@ class Worker(ArrivalMixin):
         self.enabled=cfg.get("enabled",True); self.stopping=False
         self.wake=asyncio.Event(); self.listeners=set()
         self.current=None; self.available=False; self.error=None
-        self.frames=deque(maxlen=5); self.parked_ocr=Buffer(); self.plates=deque(maxlen=4)
+        self.frames=deque(maxlen=5); self.parked_ocr=Buffer(max_bytes=12*1024*1024,max_frames=20); self.plates=deque(maxlen=4)
         self.evidence=Buffer()
         self.boundary=time.time()
         self.arrival_context=None
@@ -376,8 +376,10 @@ class Worker(ArrivalMixin):
 
     async def manual_locked(self):
         if self.hub.maintenance_pause or not (self.enabled and self.available and self.current): return
-        if self.arrival_busy() or self.machine.state!="occupied" or not self.last_positive_at or time.time()-self.last_positive_at>30:return
         sid=self.current["id"]
+        if self.arrival_busy() or self.machine.state!="occupied" or not self.last_positive_at or time.time()-self.last_positive_at>30:
+            await debug_write(self.hub.store,self.hub.run,"debug_add",self.id,sid,"decision",{"role":"plate","status":"skipped","validation":"manual_no_fresh_occupied_frame","reason":"manual"})
+            return
         epoch=self.capture_epoch
         now=time.time()
         lower=max(self.current["arrival"],self.boundary,now-30)
@@ -389,5 +391,7 @@ class Worker(ArrivalMixin):
             extra=await self.collect_stream({"epoch":epoch,"capture_source":"rtsp","lower":max(lower,self.last_positive_at-5)},min(now,self.last_positive_at))
             batch+=extra
         batch=candidates(batch,lower,now,5)
-        if not batch:return
+        if not batch:
+            await debug_write(self.hub.store,self.hub.run,"debug_add",self.id,sid,"decision",{"role":"plate","status":"skipped","validation":"manual_no_ocr_evidence","reason":"manual"})
+            return
         await self.identify_batch(sid,batch,"manual",epoch,vehicle_frames=vehicle_frames)

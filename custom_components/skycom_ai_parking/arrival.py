@@ -119,11 +119,12 @@ class ArrivalMixin:
                 batch+=self.evidence.between(ctx["lower"],end)+await self.collect_stream(ctx,end)
                 remaining=candidates([f for f in batch if f.digest not in seen and all(abs(f.at-old.at)>=.25 for old,_ in readings)],ctx["lower"],end,max(0,10-len(seen)))
                 await self.read_batch(sid,remaining,readings,seen,details,ctx["epoch"])
-            vehicle_frames=ctx.get("vehicle_frames",[])+list(self.frames)
+            vehicle_frames=ctx.pop("vehicle_frames",[])+list(self.frames)
             await self.resolve_batch(sid,batch,readings,details,"arrival",ctx["expected"],ctx["epoch"],vehicle_frames=vehicle_frames)
         except Exception:
             if await self.active(sid,ctx["epoch"]):self.error="Arrival identification unavailable"
         finally:
+            ctx.pop("vehicle_frames",None)
             ctx["busy"]=False
             await self.publish_ready(ctx)
             self.notify()
@@ -144,7 +145,7 @@ class ArrivalMixin:
                     result=await hub.run(read)
                 details[f.digest]=result
                 readings.append((f,(result.get("plate"),result.get("confidence"))))
-                await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"plate":result.get("plate"),"confidence":result.get("confidence"),"bbox":result.get("bbox"),"ambiguous":result.get("ambiguous"),"status":"detected" if result.get("bbox") else "no_bbox"},f.jpeg)
+                await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"plate":result.get("plate"),"confidence":result.get("confidence"),"bbox":result.get("bbox"),"ambiguous":result.get("ambiguous"),"method":result.get("method","direct"),"zone":"ocr","status":"detected" if result.get("bbox") else "no_bbox"},f.jpeg)
             except Exception:
                 self.error="Local OCR unavailable"
                 await debug_write(hub.store,hub.run,"debug_add",self.id,sid,"ocr",{"capture_at":f.at,"status":"error","validation":"local_ocr_unavailable"},f.jpeg)

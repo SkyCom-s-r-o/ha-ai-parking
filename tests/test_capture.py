@@ -69,3 +69,55 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(s.status()["connections"],1)
         self.assertEqual(s.status()["buffer_frames"],1)
         self.assertNotIn("secret",str(s.status()))
+
+    def test_tiled_plate_bbox_and_ambiguity(self):
+        image=Image.new("RGB",(1000,400))
+        v=vision.Vision("/tmp")
+        empty={"plate":None,"confidence":None,"bbox":None,"ambiguous":False}
+        calls=[]
+        results=[empty,{"plate":"BA123XY","confidence":.95,"bbox":[420,100,520,130],"ambiguous":False},
+                      {"plate":"BA123XY","confidence":.96,"bbox":[20,100,120,130],"ambiguous":False}]
+        def read(im):
+            calls.append(im.size)
+            return dict(results[len(calls)-1])
+        v._read_plate_once=read
+        self.assertEqual(v.read_plate_details(image)["method"],"direct")
+        self.assertEqual(len(calls),1)
+        calls.clear();v.plate_tiling=True
+        d=v.read_plate_details(image)
+        self.assertEqual(d["bbox"],[420,100,520,130])
+        self.assertEqual(d["plate"],"BA123XY")
+        self.assertEqual(d["method"],"tiled")
+        self.assertEqual(len(calls),3)
+        calls.clear();results[2]={**results[2],"plate":"TT456XY"}
+        self.assertTrue(v.read_plate_details(image)["ambiguous"])
+        calls.clear();results[2]={**results[2],"bbox":[300,100,400,130],"plate":"BA123XY"}
+        self.assertTrue(v.read_plate_details(image)["ambiguous"])
+
+    def test_decoder_classification_and_privacy(self):
+        d=stream.DecoderDiagnostics()
+        for line in (b"error while decoding MB 15 3",b"cabac decode of qscale diff failed",b"Error splitting the input into NAL units",b"rtsp://user:private@example.invalid"):
+            d.record(line)
+        s=d.status()
+        self.assertEqual(s["counts"],{"macroblock":1,"cabac":1,"nal":1,"other":1})
+        self.assertEqual(s["scope"],"process")
+        self.assertEqual(set(s["last_at"]),set(s["counts"]))
+        self.assertNotIn("private",str(s))
+
+    def test_native_stderr_counter_in_subprocess(self):
+        import subprocess
+        code="""import os,sys,time,json
+sys.path.insert(0,sys.argv[1])
+from stream_buffer import DecoderDiagnostics
+d=DecoderDiagnostics();d.start()
+os.write(2,b'error while decoding MB 2 3\\n')
+os.write(2,b'cabac failed rtsp://user:private@example.invalid\\n')
+deadline=time.monotonic()+3
+while sum(d.status()['counts'].values())<2 and time.monotonic()<deadline:time.sleep(.02)
+print(json.dumps(d.status()),flush=True)
+"""
+        result=subprocess.run([sys.executable,"-c",code,str(ROOT/"addon/skycom_ai_parking_inference")],capture_output=True,text=True,timeout=10,check=True)
+        import json
+        self.assertEqual(json.loads(result.stdout)["counts"]["macroblock"],1)
+        self.assertEqual(json.loads(result.stdout)["counts"]["cabac"],1)
+        self.assertNotIn("private",result.stderr)

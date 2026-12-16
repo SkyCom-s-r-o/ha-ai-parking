@@ -146,7 +146,9 @@ if __name__ == "__main__":
         streams=streams_from_options(options) if TOKEN else {}
         if options.get("streams") and not TOKEN:
             print("RTSP streams disabled: configure inference token")
-        if streams: decoder.start()
+        if streams:
+            try:decoder.start()
+            except OSError:print("Native decoder counters unavailable",flush=True)
         for stream in streams.values(): stream.start()
         print("AI Parking inference listening on :8099")
         ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()

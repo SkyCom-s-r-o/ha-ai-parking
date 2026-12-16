@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Optional plate_tiling setting: bounded overlapping tiles after an unsuccessful direct detection, preserving full OCR ROI coordinates and rejecting ambiguity.
+- Higher quality RTSP and OCR JPEG capture; process-wide native stderr counts for macroblock, CABAC and NAL messages with timestamps. No raw native stderr or RTSP credentials are retained.
+
 ## 0.5.1
 
 - Authenticated stream status endpoint with resolution, read failures, reconnect history and UTC timestamps. Preserve recent capture history across reconnects; no RTSP URLs in status.
